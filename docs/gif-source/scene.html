@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 960px; height: 540px; overflow: hidden; background: #0b1020; font-family: "Segoe UI", system-ui, sans-serif; }
+  #stage { position: absolute; inset: 0; background: radial-gradient(1200px 600px at 20% 0%, #1b2550 0%, #0b1020 60%); }
+  .win { position: absolute; left: 40px; top: 28px; width: 880px; height: 432px; background: #11172b; border: 1px solid #2a3560; border-radius: 12px; overflow: hidden; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+  .bar { height: 34px; background: #182040; display: flex; align-items: center; padding: 0 14px; gap: 8px; color: #9fb0e0; font-size: 13px; }
+  .dot { width: 11px; height: 11px; border-radius: 50%; }
+  .bar .t { margin-left: 10px; }
+  .bar .badge { margin-left: auto; font-size: 12px; color: #7ee2a8; }
+  .term { padding: 18px 22px; font-family: Consolas, "Cascadia Mono", monospace; font-size: 15px; line-height: 1.65; color: #d6def8; white-space: pre; }
+  .p { color: #7aa2ff; } .ok { color: #7ee2a8; } .dim { color: #7383b3; } .hl { color: #ffd479; } .b { font-weight: 700; color: #fff; }
+  .cursor { display: inline-block; width: 9px; height: 17px; background: #d6def8; vertical-align: -3px; }
+  .caption { position: absolute; left: 0; right: 0; bottom: 0; height: 80px; display: flex; align-items: center; justify-content: center; gap: 14px; }
+  .step { padding: 7px 14px; border-radius: 999px; font-size: 14px; color: #7383b3; border: 1px solid #2a3560; }
+  .step.on { color: #0b1020; background: #7ee2a8; border-color: #7ee2a8; font-weight: 600; }
+  .chat { padding: 16px 22px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 78%; padding: 10px 14px; border-radius: 12px; font-size: 15px; line-height: 1.45; color: #e7ecff; }
+  .user { align-self: flex-end; background: #3b5bdb; border-bottom-right-radius: 3px; }
+  .ai { align-self: flex-start; background: #1c2446; border-bottom-left-radius: 3px; }
+  .tool { align-self: flex-start; font-family: Consolas, monospace; font-size: 13px; color: #b9c6f0; background: #0f1530; border: 1px solid #2f3b70; border-radius: 8px; padding: 6px 10px; }
+  .tool .n { color: #ffd479; } .tool .s { color: #7ee2a8; }
+  .bars { margin-top: 8px; display: grid; grid-template-columns: 90px 1fr 54px; gap: 6px 10px; align-items: center; font-size: 14px; }
+  .bars .fill { height: 14px; border-radius: 4px; background: linear-gradient(90deg, #7aa2ff, #7ee2a8); }
+  .flow { position: absolute; inset: 34px 0 0 0; }
+  .node { position: absolute; top: 92px; width: 230px; height: 150px; border-radius: 14px; background: #182040; border: 1px solid #34418a; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: #e7ecff; gap: 6px; }
+  .node .big { font-size: 34px; } .node .h { font-size: 17px; font-weight: 600; } .node .d { font-size: 13px; color: #9fb0e0; padding: 0 12px; }
+  .node.mid { border-color: #7ee2a8; box-shadow: 0 0 30px rgba(126,226,168,.25); }
+  .pkt { position: absolute; width: 10px; height: 10px; border-radius: 50%; background: #7ee2a8; box-shadow: 0 0 12px #7ee2a8; }
+  .line { position: absolute; height: 2px; background: #34418a; top: 167px; }
+  .cmd { position: absolute; left: 60px; right: 60px; bottom: 34px; font-family: Consolas, monospace; font-size: 14px; color: #d6def8; background: #0b1020; border: 1px solid #2a3560; border-radius: 8px; padding: 10px 14px; white-space: pre; }
+  .end { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; color: #e7ecff; text-align: center; }
+  .end h1 { font-size: 46px; letter-spacing: -1px; } .end h1 span { color: #7ee2a8; }
+  .end p { font-size: 19px; color: #9fb0e0; }
+  .end .row { display: flex; gap: 14px; margin-top: 8px; }
+  .end .card { width: 220px; padding: 16px; border-radius: 12px; background: #141b36; border: 1px solid #2a3560; font-size: 15px; line-height: 1.4; }
+  .end .card b { display: block; font-size: 26px; margin-bottom: 4px; color: #7ee2a8; }
+</style></head>
+<body><div id="stage"></div>
+<script>
+const $ = s => document.getElementById(s);
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+const prog = (t, a, b) => clamp((t - a) / (b - a));
+const type = (s, t, a, b) => s.slice(0, Math.round(s.length * prog(t, a, b)));
+const ease = x => 1 - Math.pow(1 - x, 3);
+const spin = t => '◐◓◑◒'[Math.floor(t * 8) % 4];
+const fade = (t, a, d = 0.35) => `opacity:${prog(t, a, a + d)};transform:translateY(${(1 - ease(prog(t, a, a + d))) * 8}px)`;
+
+function bar(title, badge) {
+  return `<div class="bar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span><span class="t">${title}</span>${badge ? `<span class="badge">${badge}</span>` : ''}</div>`;
+}
+function caption(i) {
+  const steps = ['1 · Generate', '2 · Connect', '3 · Ask', '4 · Act'];
+  return `<div class="caption">${steps.map((s, k) => `<span class="step ${k === i ? 'on' : ''}">${s}</span>`).join('')}</div>`;
+}
+const blink = t => Math.floor(t * 2.5) % 2 ? '' : '<span class="cursor"></span>';
+
+/* Scene A: generate (0 - 6.2 s) */
+function sceneA(t) {
+  const cmd = 'node bin/site2mcp.js --url https://www.abcd.com --username you@abcd.com';
+  const typed = type(cmd, t, 0.3, 2.3);
+  const L = [
+    [2.7, `<span class="dim">Password for you@abcd.com:</span> ********`],
+    [3.2, `<span class="ok">✓</span> Logged in            <span class="dim">token (Bearer), renewed automatically</span>`],
+    [3.7, `<span class="ok">✓</span> Opened 30 pages      <span class="dim">recorded every API call</span>`],
+    [4.2, `<span class="ok">✓</span> Found <span class="hl">120 endpoints</span>   <span class="dim">70 read · 18 create · 20 update · 10 delete</span>`],
+    [4.8, `\n<span class="ok b">✓ MCP server ready: abcd-com</span>`],
+    [5.3, `  Check   <span class="ok">✓</span> starts in 0.6 s   <span class="ok">✓</span> 45 tools   <span class="ok">✓</span> list_tasks answered`],
+  ];
+  let out = `<span class="p">PS D:\\site2mcp&gt;</span> ${typed}${t < 2.6 ? blink(t) : ''}\n`;
+  for (const [a, s] of L) if (t >= a) out += `<div style="${fade(t, a, .25)}">${s}</div>`;
+  return `<div class="win">${bar('Terminal · site2mcp')}<div class="term">${out}</div></div>${caption(0)}`;
+}
+
+/* Scene B: connect (6.2 - 10 s) */
+function sceneB(t) {
+  const lt = t - 6.2;
+  const xs = [60, 325, 590];
+  const nodes = [
+    ['🌐', 'www.abcd.com', 'your website, your login'],
+    ['🧩', 'abcd-com MCP server', '45 tools · Swagger · tests'],
+    ['🤖', 'AI agent', 'Claude · Cursor · Copilot · Cline'],
+  ];
+  let h = '';
+  nodes.forEach(([e, n, d], i) => {
+    h += `<div class="node ${i === 1 ? 'mid' : ''}" style="left:${xs[i]}px;${fade(lt, 0.1 + i * 0.35)}"><div class="big">${e}</div><div class="h">${n}</div><div class="d">${d}</div></div>`;
+  });
+  const lineOp = prog(lt, 1.1, 1.5);
+  h += `<div class="line" style="left:290px;width:35px;opacity:${lineOp}"></div><div class="line" style="left:555px;width:35px;opacity:${lineOp}"></div>`;
+  for (let k = 0; k < 3; k++) {
+    const p = ((lt * 0.55 + k / 3) % 1);
+    if (lt > 1.4) {
+      const x = 160 + p * 530;
+      h += `<div class="pkt" style="left:${x}px;top:162px;opacity:${Math.sin(p * Math.PI)}"></div>`;
+    }
+  }
+  const c = 'claude mcp add abcd-com -- node "D:/site2mcp/output/abcd-com/server.js"';
+  h += `<div class="cmd" style="${fade(lt, 1.6)}"><span class="p">$</span> ${type(c, lt, 1.8, 3.2)}${lt > 3.3 ? '   <span class="ok">✓ connected</span>' : ''}</div>`;
+  return `<div class="win">${bar('How it fits together')}<div class="flow">${h}</div></div>${caption(1)}`;
+}
+
+/* Scene C: ask (10 - 17.5 s) */
+function sceneC(t) {
+  const lt = t - 10;
+  let h = '';
+  h += `<div class="msg user" style="${fade(lt, 0.2)}">How many hours did I log per project this week?</div>`;
+  if (lt > 0.9) h += `<div class="tool" style="${fade(lt, 0.9, .2)}">${lt < 1.4 ? spin(lt) : '<span class="s">✓</span>'} <span class="n">current_date</span>()${lt >= 1.4 ? '  <span class="dim">→ 2026-12-09, week 07–13 Dec</span>' : ''}</div>`;
+  if (lt > 1.6) h += `<div class="tool" style="${fade(lt, 1.6, .2)}">${lt < 2.7 ? spin(lt) : '<span class="s">✓</span>'} <span class="n">list_timesheet_entries</span>(from_date: "2026-12-07", to_date: "2026-12-13")${lt >= 2.7 ? '  <span class="s">HTTP 200 · 23 entries</span>' : ''}</div>`;
+  if (lt > 3.0) {
+    const rows = [['Apollo', 14.5], ['Orion', 9], ['Internal', 4]];
+    const g = ease(prog(lt, 3.5, 4.6));
+    h += `<div class="msg ai" style="${fade(lt, 3.0)}">${type('This week you logged 27.5 hours:', lt, 3.0, 3.5)}<div class="bars">${rows.map(([n, v]) => `<span>${n}</span><div class="fill" style="width:${(v / 14.5) * 100 * g}%"></div><span>${(v * g).toFixed(1)} h</span>`).join('')}</div><div style="margin-top:8px;opacity:${prog(lt, 4.8, 5.2)}">Most of it on <b>Apollo</b>. Wednesday is still empty — want me to fill it in?</div></div>`;
+  }
+  return `<div class="win">${bar('AI agent', '● abcd-com · 45 tools')}<div class="chat">${h}</div></div>${caption(2)}`;
+}
+
+/* Scene D: act (17.5 - 24.5 s) */
+function sceneD(t) {
+  const lt = t - 17.5;
+  let h = '';
+  h += `<div class="msg user" style="${fade(lt, 0.2)}">Add a task for tomorrow, 10:00–11:00, project Apollo: code review.</div>`;
+  if (lt > 1.0) h += `<div class="msg ai" style="${fade(lt, 1.0)}">${type('This changes data on www.abcd.com. I will call add_task with date 2026-12-10, 10:00–11:00, project Apollo, "code review". Go ahead?', lt, 1.0, 2.4)}</div>`;
+  if (lt > 2.9) h += `<div class="msg user" style="${fade(lt, 2.9)}">Yes</div>`;
+  if (lt > 3.4) h += `<div class="tool" style="${fade(lt, 3.4, .2)}">${lt < 4.4 ? spin(lt) : '<span class="s">✓</span>'} <span class="n">add_task</span>(date: "2026-12-10", from: "10:00", to: "11:00", project: "Apollo", confirm: true)${lt >= 4.4 ? '  <span class="s">HTTP 201</span>' : ''}</div>`;
+  if (lt > 4.7) h += `<div class="msg ai" style="${fade(lt, 4.7)}"><span class="ok">✓</span> Done. Task <b>#1043</b> “code review” is on Thu 10 Dec, 10:00–11:00 (Apollo).</div>`;
+  return `<div class="win">${bar('AI agent', '● abcd-com · 45 tools')}<div class="chat">${h}</div></div>${caption(3)}`;
+}
+
+/* Scene E: end card (24.5 - 28.5 s) */
+function sceneE(t) {
+  const lt = t - 24.5;
+  return `<div class="end"><h1 style="${fade(lt, 0.1, .5)}">site<span>2</span>mcp</h1>
+    <p style="${fade(lt, 0.5, .5)}">Any website you can log in to → tools your AI agent can use</p>
+    <div class="row">
+      <div class="card" style="${fade(lt, 0.9)}"><b>1 command</b>logs in, finds the API, builds the MCP server</div>
+      <div class="card" style="${fade(lt, 1.2)}"><b>Tested</b>Swagger page, endpoint tests, MCP Inspector</div>
+      <div class="card" style="${fade(lt, 1.5)}"><b>Safe</b>reads freely, asks before it changes anything</div>
+    </div></div>`;
+}
+
+window.render = t => {
+  const s = t < 6.2 ? sceneA : t < 10 ? sceneB : t < 17.5 ? sceneC : t < 24.5 ? sceneD : sceneE;
+  $('stage').innerHTML = s(t);
+};
+window.DURATION = 28.5;
+render(0);
+</script></body></html>

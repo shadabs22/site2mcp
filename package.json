@@ -1,0 +1,26 @@
+{
+  "name": "site2mcp",
+  "version": "1.0.0",
+  "description": "Log in to a website with Playwright, record its API endpoints, and generate an MCP server for them",
+  "type": "module",
+  "bin": {
+    "site2mcp": "bin/site2mcp.js"
+  },
+  "scripts": {
+    "generate": "node bin/site2mcp.js",
+    "try": "node test/try.mjs",
+    "test:endpoints": "node test/test-endpoints.mjs",
+    "test:params": "node test/test-params.mjs",
+    "postinstall": "playwright install chromium"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "playwright": "^1.57.0",
+    "yaml": "^2.8.0",
+    "zod": "^4.6.7"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "ISC"
+}

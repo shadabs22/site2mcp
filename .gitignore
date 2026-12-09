@@ -1,0 +1,9 @@
+node_modules/
+output/
+*.har
+.env
+
+# site-specific test for one private site (contains its internal IDs)
+test/timesheet-crud.mjs
+# rendering leftovers
+docs/gif-source/frames/

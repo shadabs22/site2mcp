@@ -1,4 +1,6 @@
-<h1 align="center">site2mcp: turn any website into an MCP server for your AI agent</h1>
+<h1 align="center"><img src="docs/site2mcp-wordmark.svg" alt="site2mcp" height="72"></h1>
+
+<h3 align="center">Turn any website into an MCP server for your AI agent</h3>
 
 <p align="center">
   <img src="docs/site2mcp-title.gif" alt="site2mcp: any website you can log in to, turned into tools your AI agent can use" width="860">

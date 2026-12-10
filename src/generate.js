@@ -51,7 +51,7 @@ export function detectDefaultHeaders(records) {
   return out;
 }
 
-function endpointsMarkdown(name, baseUrl, endpoints) {
+export function endpointsMarkdown(name, baseUrl, endpoints) {
   const esc = s => String(s ?? '').replace(/\|/g, '\|').replace(/\n/g, ' ');
   const count = k => endpoints.filter(e => actionKind(e) === k).length;
   const lines = [
@@ -67,6 +67,21 @@ function endpointsMarkdown(name, baseUrl, endpoints) {
     lines.push(`### \`${e.name}\` (${actionKind(e)}): ${e.method} \`${e.path}\`${e.operation ? ` (${e.operation})` : ''}`, '');
     if (e.summary) lines.push(e.summary, '');
     if (e.bodyExample != null) lines.push(`Body (${e.bodyType}):`, '', '```json', JSON.stringify(e.bodyExample, null, 2).slice(0, 3000), '```', '');
+  }
+  const withForms = endpoints.filter(e => e.fieldInfo && Object.keys(e.fieldInfo).length);
+  if (withForms.length) {
+    lines.push('## Fields described by the site\'s forms', '',
+      'What the site\'s own form says about each field: its label, the values its dropdown offers, and whether the form requires it.', '');
+    for (const e of withForms) {
+      lines.push(`### \`${e.name}\` (${actionKind(e)}): ${e.method} \`${e.path}\`${e.formPage ? `, form on \`${e.formPage}\`` : ''}`, '',
+        '| Field | Label | Required | Allowed values |', '|---|---|---|---|');
+      for (const [f, i] of Object.entries(e.fieldInfo)) {
+        if (i.hidden && !i.options?.length) continue;
+        const opts = (i.options || []).slice(0, 15).map(o => (o.label && o.label !== o.value ? `\`${o.value}\` ${o.label}` : `\`${o.value}\``)).join(', ') + ((i.options?.length || 0) > 15 ? ', …' : '');
+        lines.push(`| \`${esc(f)}\` | ${esc(i.label || '')} | ${i.required ? 'yes' : ''} | ${esc(opts)} |`);
+      }
+      lines.push('');
+    }
   }
   return lines.join('\n');
 }

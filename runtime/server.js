@@ -353,6 +353,27 @@ function seenText(ep, f) {
   return ` Values the site's pages send: ${list.slice(0, 12).map(x => `${JSON.stringify(x.value)}${x.pages?.length ? ` (${x.pages.join(', ')})` : ''}`).join('; ')}.`;
 }
 
+/**
+ * What the site's own form or dropdown says about a field (see forms.js): its label, the allowed
+ * values and their meaning, whether the form requires it, and its limits.
+ */
+function formText(ep, f) {
+  const i = ep.fieldInfo?.[f];
+  if (!i) return '';
+  const parts = [];
+  if (i.label && i.label.toLowerCase() !== f.toLowerCase()) parts.push(`Label on the site: "${i.label}".`);
+  if (i.options?.length) {
+    const shown = i.options.slice(0, 25).map(o => (o.label && o.label !== o.value ? `${JSON.stringify(o.value)} = ${o.label}` : JSON.stringify(o.value)));
+    parts.push(`${i.multiple ? 'One or more of' : 'One of'}: ${shown.join('; ')}${i.options.length > 25 ? `; … (${i.options.length} in all)` : ''}.`);
+  }
+  if (i.required) parts.push(`The site's form requires it${i.requiredMessage ? ` ("${i.requiredMessage}")` : ''}.`);
+  if (i.type && ['date', 'datetime-local', 'time', 'number', 'email', 'tel', 'url', 'checkbox'].includes(i.type)) parts.push(`Type: ${i.type}.`);
+  if (i.maxLength) parts.push(`At most ${i.maxLength} characters.`);
+  if (i.min !== undefined || i.max !== undefined) parts.push(`Range: ${i.min ?? '…'} to ${i.max ?? '…'}.`);
+  if (i.hidden && !i.options?.length) parts.push('A hidden field the page fills in itself.');
+  return parts.length ? ' ' + parts.join(' ') : '';
+}
+
 /** For reads: the request the site's own page made, so a call with no arguments returns what the page shows. */
 function readBase(ep) {
   if (WRITES(ep) || !isPlain(ep.bodyExample)) return {};
@@ -491,6 +512,7 @@ function describe(ep, { long = false } = {}) {
   lines.push(`Action: ${ACTION_LABEL[ep.action]}. Site call: ${ep.method} ${ep.path}${ep.fixedBody ? ` with ${Object.entries(ep.fixedBody).map(([k, v]) => `${k}=${v}`).join(', ')}` : ''}`);
   if (ep.summary && !ep.description) lines.push(ep.summary);
   if (ep.pages?.length) lines.push(`Used by the site's page(s): ${ep.pages.join(', ')}`);
+  if (ep.formPage) lines.push(`The site's form for it is on ${ep.formPage}; the field descriptions come from that form.`);
   if (ep.queryParams?.length) {
     lines.push('Query parameters (put them in "query"): ' + ep.queryParams.slice(0, long ? 100 : 25).map(q =>
       `${q.name}${q.required ? ' (required)' : ''}${(q.example ?? q.hint) != null ? ` e.g. ${String(typeof (q.example ?? q.hint) === 'object' ? JSON.stringify(q.example ?? q.hint) : (q.example ?? q.hint)).slice(0, 120)}` : ''}${long && q.description ? ` – ${q.description}` : ''}`).join('; '));
@@ -591,7 +613,7 @@ server.registerTool('current_date', {
         const required = (ep.required || []).includes(f);
         const def = ep.defaults && f in ep.defaults ? ` Default: ${JSON.stringify(ep.defaults[f])}.` : '';
         const ex = example === '' || example == null ? '' : ` e.g. ${JSON.stringify(example).slice(0, 100)}`;
-        const seen = seenText(ep, f);
+        const seen = seenText(ep, f) + formText(ep, f);
         // Required fields are required in the schema too, so clients (MCP Inspector, agents) mark them.
         // A field with a default, or one filled from the current record (prefillFrom), stays optional.
         const mustGive = required && !(ep.defaults && f in ep.defaults) && (!ep.prefillFrom || f === ep.prefillFrom.idField);

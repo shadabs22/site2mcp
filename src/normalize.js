@@ -3,6 +3,7 @@
 //   ->  GET /api/v3/work_packages/{work_package_id}
 
 import { decodeAnswer } from '../runtime/decode.js';
+import { extractForms } from './forms.js';
 const NOISE = /(socket\.io|sockjs|\/cable\b|hot-update|__webpack|\/sentry|\/collect\b|\/track(ing)?\b|\/beacon|\/analytics|\/telemetry|\/metrics\b|\/heartbeat|\/ping\b|\/health\b|\/livereload|\/_blazor\b|\/_framework\/|\/signalr\b|\/hubs?\/|\/negotiate$|\/__browserlink|\/browserLinkSignalR|\/_vs\/)/i;
 // Never expose these as tools: logging out would break the session; login carries passwords.
 const AUTH_PATHS = /(\/log_?out|\/sign_?out|\/logoff|\/login\b|\/sign_?in\b|\/signin\b|\/sessions?\b|\/oauth\/|\/auth\/(login|token)|\/saml|\/sso\b)/i;
@@ -430,6 +431,85 @@ export function addAjaxEndpoints(endpoints, calls, origin) {
   // POSTs found only in the JavaScript and not recognised as reads are writes (never assumed safe).
   for (const ep of fresh) if (ep.readOnly == null && ep.method !== 'GET') ep.readOnly = false;
   return { added, enriched };
+}
+
+const isPlainObj = v => v && typeof v === 'object' && !Array.isArray(v);
+const sameOptions = (a, b) => a.options.length === b.options.length && a.options.every((o, i) => o.value === b.options[i].value);
+// Never kept as example values: secrets and per-session tokens.
+const SECRET_FIELD = /(pass(word)?|token|secret|otp|credential|__requestverificationtoken)/i;
+
+/** Store what a form says about its fields: label, type, required, allowed values, limits. */
+function attachFields(ep, fields, page) {
+  ep.fieldInfo ??= {};
+  for (const f of fields) {
+    const info = ep.fieldInfo[f.name] || {};
+    for (const k of ['label', 'type', 'required', 'requiredMessage', 'maxLength', 'min', 'max', 'pattern', 'hidden', 'multiple']) if (f[k] !== undefined && info[k] === undefined) info[k] = f[k];
+    if (f.options && !info.options) info.options = f.options.map(({ value, label, selected }) => (selected ? { value, label, selected } : { value, label }));
+    if (f.value !== undefined && info.value === undefined && !SECRET_FIELD.test(f.name)) info.value = f.value;
+    info.from ??= `form on ${page}`;
+    ep.fieldInfo[f.name] = info;
+  }
+  ep.allParams = [...new Set([...(ep.allParams || []), ...fields.map(f => f.name)])];
+  ep.formPage ??= page;
+}
+
+/**
+ * Forms and dropdowns of the crawled pages (see forms.js).
+ * - A form whose action is a known endpoint describes that endpoint's fields.
+ * - A form whose action is new adds an endpoint (found on the page, not seen running: source "bundle",
+ *   foundIn "form"); submitting a form usually changes data, so unless it is named like a read it is a write.
+ * - A field named like a dropdown gets the dropdown's values and their meaning.
+ */
+export function applyForms(endpoints, pages, origin) {
+  const forms = [], selects = [];
+  for (const [path, html] of pages) {
+    try { const r = extractForms(html, path); forms.push(...r.forms); selects.push(...r.selects); } catch { /* skip a page we can't read */ }
+  }
+  const linked = new Set();
+  let added = 0, dropdowns = 0;
+  const fresh = [];
+  for (const form of forms) {
+    if (!form.action) continue;
+    let path;
+    try { const u = new URL(form.action, origin + form.page); if (u.origin !== origin) continue; path = u.pathname; } catch { continue; }
+    if (NOISE.test(path) || AUTH_PATHS.test(path) || /\.(html?|aspx?)$/i.test(path) && form.method === 'GET') continue;
+    const method = form.method === 'GET' ? 'GET' : 'POST';
+    const { template, params } = templatePath(path);
+    let ep = endpoints.find(e => e.path === template && e.method === method && !e.fixedBody)
+      || endpoints.find(e => e.path === template && !e.fixedBody && e.method !== 'GET' && method !== 'GET');
+    if (!ep) {
+      ep = {
+        name: toolName(method, template), method, origin, path: template,
+        summary: `Form on the site's page ${form.page}; not seen in traffic yet.`,
+        source: 'bundle', foundIn: 'form', pathParams: params, queryParams: [],
+        bodyType: method === 'GET' ? undefined : form.multipart ? 'multipart' : 'form',
+        requestContentType: method === 'GET' ? undefined : form.multipart ? undefined : 'application/x-www-form-urlencoded',
+        bodyExample: null, pages: [form.page], responseExample: null, responseContentType: '', statuses: [], count: 0,
+      };
+      if (method === 'GET') ep.queryParams = form.fields.map(f => ({ name: f.name, example: null }));
+      endpoints.push(ep); fresh.push(ep); added++;
+    }
+    attachFields(ep, form.fields, form.page);
+    linked.add(ep);
+  }
+  if (fresh.length) classifyActions(endpoints);
+  for (const ep of fresh) if (ep.readOnly == null && ep.method !== 'GET') ep.readOnly = false;
+
+  // Dropdowns: by field name, preferring one on the endpoint's own pages.
+  for (const ep of endpoints) {
+    const names = new Set([...(ep.allParams || []), ...Object.keys(isPlainObj(ep.bodyExample) ? ep.bodyExample : {}), ...(ep.queryParams || []).map(q => q.name)]);
+    for (const n of names) {
+      if (ep.fieldInfo?.[n]?.options) continue;
+      const cands = selects.filter(x => x.name === n || x.id === n);
+      if (!cands.length) continue;
+      const pick = cands.find(x => ep.pages?.includes(x.page) || ep.formPage === x.page) || (cands.every(c => sameOptions(c, cands[0])) ? cands[0] : null);
+      if (!pick) continue;
+      ep.fieldInfo ??= {};
+      ep.fieldInfo[n] = { ...(ep.fieldInfo[n] || {}), options: pick.options.map(({ value, label, selected }) => (selected ? { value, label, selected } : { value, label })), from: ep.fieldInfo[n]?.from || `dropdown on ${pick.page}` };
+      dropdowns++;
+    }
+  }
+  return { forms: forms.length, linked: linked.size, added, dropdowns };
 }
 
 /** Merge recorded endpoints into OpenAPI ones (OpenAPI wins for schema, traffic adds examples). */

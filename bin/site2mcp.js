@@ -14,7 +14,7 @@ import { probeIds } from '../src/probe.js';
 import { smokeTest } from '../src/smoke.js';
 import { pickDemos, askExample, quickStart } from '../src/readme.js';
 import { loadCatalog } from '../runtime/catalog.js';
-import { recordsToEndpoints, mergeEndpoints, uniqueNames, isWrite, addBundleEndpoints, fillPathExamples, addAjaxEndpoints } from '../src/normalize.js';
+import { recordsToEndpoints, mergeEndpoints, uniqueNames, isWrite, addBundleEndpoints, fillPathExamples, addAjaxEndpoints, applyForms } from '../src/normalize.js';
 import { extractRpcCalls, extractAjaxCalls } from '../src/bundle.js';
 import { readdirSync, existsSync } from 'node:fs';
 import { detectAuth, detectDefaultHeaders, writeOutput } from '../src/generate.js';
@@ -203,6 +203,11 @@ async function main() {
     bundleInfo.added += ajax.added; bundleInfo.enriched += ajax.enriched;
     if (bundleInfo.added || bundleInfo.enriched) log(`JavaScript: ${bundleInfo.added} more actions, parameter lists for ${bundleInfo.enriched} known ones`);
   }
+  // Forms and dropdowns of the pages: fields, labels, required fields and allowed values, without calling anything.
+  if (recorder.pages?.size) {
+    const f = applyForms(networkEps, recorder.pages, new URL(baseUrl).origin);
+    if (f.forms) log(`Forms: ${f.forms} forms and ${f.dropdowns} dropdowns read; fields described for ${f.linked - f.added} endpoints, ${f.added} more found`);
+  }
   const specEps = openapi ? openapiToEndpoints(openapi, baseUrl) : [];
   const endpoints = uniqueNames(mergeEndpoints(specEps, networkEps))
     .sort((x, y) => x.path.localeCompare(y.path) || x.method.localeCompare(y.method));
@@ -248,7 +253,13 @@ async function main() {
     : `✓ starts in ${(check.startMs / 1000).toFixed(1)} s   ✓ ${check.tools} tools` + (check.call
       ? (check.call.ok ? `   ✓ ${check.call.name} answered (HTTP ${check.call.status})` : `   ✗ ${check.call.name}: ${check.call.note}`) : '');
 
-  const sources = [openapi ? `${specEps.length} from the site's API description` : '', `${networkEps.length - (bundleInfo?.added || 0)} from traffic`, bundleInfo?.added ? `${bundleInfo.added} from the site's JavaScript` : ''].filter(Boolean).join(', ');
+  const bySource = k => finalCatalog.endpoints.filter(k).length;
+  const sources = [
+    openapi ? `${specEps.length} from the site's API description` : '',
+    `${bySource(e => e.source !== 'bundle' && e.source !== 'openapi')} from traffic`,
+    bySource(e => e.source === 'bundle' && e.foundIn !== 'form') ? `${bySource(e => e.source === 'bundle' && e.foundIn !== 'form')} from the site's JavaScript` : '',
+    bySource(e => e.foundIn === 'form') ? `${bySource(e => e.foundIn === 'form')} from the site's forms` : '',
+  ].filter(Boolean).join(', ');
   const loginText = (auth.mode === 'token' ? `token (${auth.scheme !== 'none' ? auth.scheme : auth.header})` : 'session cookies')
     + (token ? ', renewed automatically' : '') + (credentials ? ', logs in again by itself' : auth.mode === 'cookie' ? ' (they expire: re-run with --save-credentials to stay logged in)' : '');
   const entry = `"${name}": { "command": "node", "args": ["${fwd(serverPath)}"] }`;

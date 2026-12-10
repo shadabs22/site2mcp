@@ -172,3 +172,4 @@ md.push('## Write endpoints (not called by this test)', '', '| Tool | Action | P
 writeFileSync(join(dir, 'PARAMETERS.md'), md.join('\n'));
 console.log(`\n${count(v => v.startsWith('data'))} with data, ${count(v => v === 'empty')} empty, ${count(v => v === 'error')} error`);
 console.log(`Report: ${join(dir, 'PARAMETERS.md')}`);
+process.exit(0);

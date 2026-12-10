@@ -49,7 +49,21 @@ export class Recorder {
     });
     // The site's own JavaScript: read later for actions the crawl didn't trigger.
     this.scripts = new Map();
-    let scriptBytes = 0;
+    // HTML of pages and of HTML fragments loaded into them: their forms and dropdowns describe requests.
+    this.pages = new Map();
+    let scriptBytes = 0, pageBytes = 0;
+    context.on('response', res => {
+      const req = res.request();
+      const ct = res.headers()['content-type'] || '';
+      if (!/text\/html/i.test(ct) || pageBytes > 80e6 || res.status() >= 400) return;
+      if (!['document', 'xhr', 'fetch'].includes(req.resourceType())) return;
+      let u;
+      try { u = new URL(req.url()); } catch { return; }
+      if (!this.hostAllowed(u.hostname) || this.pages.has(u.pathname)) return;
+      const p = res.text().then(t => { if (t.length < 5e6) { this.pages.set(u.pathname, t); pageBytes += t.length; } }).catch(() => {});
+      this.pending.add(p);
+      p.finally(() => this.pending.delete(p));
+    });
     context.on('response', res => {
       const req = res.request();
       const type = req.resourceType();

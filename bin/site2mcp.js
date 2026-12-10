@@ -206,9 +206,11 @@ async function main() {
     if (bundleInfo.added || bundleInfo.enriched) log(`JavaScript: ${bundleInfo.added} more actions, parameter lists for ${bundleInfo.enriched} known ones`);
   }
   // Forms and dropdowns of the pages: fields, labels, required fields and allowed values, without calling anything.
+  let valueLabels = null;
   if (recorder.pages?.size) {
     const f = applyForms(networkEps, recorder.pages, new URL(baseUrl).origin);
     if (f.forms) log(`Forms: ${f.forms} forms and ${f.dropdowns} dropdowns read; fields described for ${f.linked - f.added} endpoints, ${f.added} more found`);
+    valueLabels = f.valueLabels;
   }
   const specEps = openapi ? openapiToEndpoints(openapi, baseUrl) : [];
   const endpoints = uniqueNames(mergeEndpoints(specEps, networkEps))
@@ -235,7 +237,7 @@ async function main() {
     defaultHeaders,
     storageState: auth.mode === 'cookie' || storageState?.cookies?.length ? storageState : null,
     login: { loginUrl: a['login-url'] || null, selectors: Object.fromEntries(Object.entries(selectors).filter(([, v]) => v)) },
-    openapiUrl: openapi?.url, credentials, install: !a['no-install'], log, token,
+    openapiUrl: openapi?.url, valueLabels, credentials, install: !a['no-install'], log, token,
   });
 
   const reads = endpoints.filter(e => !isWrite(e)).length;

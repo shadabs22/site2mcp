@@ -419,6 +419,7 @@ Every server also has a **`current_date`** tool, so "today" and "this week" are 
 - **The rest, through three tools:** `list_endpoints` (search; filter by `action`: read, create, update, delete), `describe_endpoint` (fields and examples) and `call_endpoint`.
 - **Not shown:** actions found only in the site's JavaScript that would change data. Show them all with `"SITE_UNTESTED_WRITES": "true"` (see [Settings](#settings)), or one by naming it in `overrides.json`.
 - **Answers as plain data:** many sites answer with JSON inside a string, base64, or ready-made HTML table rows and cards. The server turns that into records, with the column names of the site's own page (e.g. `"Order Number": "0812202602", "Customer Name": "Client Co."`) and the IDs hidden in the page markup (e.g. `"EditUser": 6326`). Any tool returns the answer exactly as the site sent it with `raw: true`.
+- **Answers that explain themselves:** a few lines before the data say what it holds, e.g. `10 records in "HTMLStr", each with: Role, User Name, Email…`, `This is one page: 10 of 35 records. For the next page call again with PageIndex=1.`, and what codes mean, as the site's own dropdowns name them (`Status 8 = Art Approval Needed`). An answer too long to send is cut between whole records, and says how many it shows.
 - **Reads work without arguments:** a read tool sends the same request the site's own page sends, so calling it with no arguments returns what that page shows. The agent only changes the filters it needs. Tool descriptions list the values each page uses, e.g. `lstArtApprovalStatus`: `"1"` = Received, `"3"` = Assigned.
 
 ### Give tools clear names (`overrides.json`)
@@ -486,6 +487,7 @@ Set these in the `env` block of `mcp-config.json` (or your agent's config):
 | `"SITE_TOOL_MODE": "each"` / `"compact"` | One tool per endpoint, or only the three search/describe/call tools (default: a mix) |
 | `"SITE_MAX_RESPONSE_CHARS": "40000"` | Cut answers longer than this, so the agent isn't flooded |
 | `"SITE_DECODE": "false"` | Return answers exactly as the site sends them, instead of decoded into plain data |
+| `"SITE_EXPLAIN": "false"` | Leave out the lines before each answer that say what it holds (how many records, which fields, whether there are more pages, what codes mean) |
 
 ---
 

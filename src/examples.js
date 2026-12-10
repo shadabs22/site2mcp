@@ -16,6 +16,7 @@ import { join, dirname, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { exampleArgs, bodyFields, WRITES } from '../runtime/catalog.js';
+import { answerShape } from '../runtime/explain.js';
 import { callArgs, endpointArgs } from './smoke.js';
 import { endpointsMarkdown } from './generate.js';
 
@@ -69,10 +70,14 @@ export function buildExamples(ep) {
 function grade(r) {
   const text = r.content.map(c => c.text || '').join('\n');
   const status = Number(text.match(/^HTTP (\d+)/)?.[1]) || null;
-  const body = text.split('\n').filter((l, i) => !(i === 0 && l.startsWith('HTTP ')) && !l.startsWith('Decoded for reading')).join('\n').trim();
-  let records = null;
+  // The data starts after the header lines (HTTP status, decoding note, explanation): at the first { or [ line.
+  const lines = text.split('\n');
+  const at = lines.findIndex(l => /^[[{]/.test(l));
+  const body = (at >= 0 ? lines.slice(at) : lines.slice(1)).join('\n').trim();
+  let records = null, shape = null;
   try {
     const v = JSON.parse(body);
+    shape = answerShape(v);
     // The longest list in the answer (up to 3 levels deep): {"data": {"rows": [...]}} counts its rows.
     const longest = (x, depth) => {
       if (Array.isArray(x)) return Math.max(x.length, ...(depth ? x.slice(0, 3).map(y => longest(y, depth - 1)) : [-1]));
@@ -83,7 +88,7 @@ function grade(r) {
     records = n >= 0 ? n : v && typeof v === 'object' ? (Object.keys(v).length ? 1 : 0) : v === null || v === '' || v === false ? 0 : 1;
   } catch { records = body ? 1 : 0; }
   const checked = r.isError ? (status === 403 ? 'denied' : 'failed') : records === 0 ? 'empty' : 'ok';
-  return { checked, status, records, note: r.isError ? body.replace(/\s+/g, ' ').slice(0, 160) : undefined, print: createHash('sha1').update(body).digest('hex') };
+  return { checked, status, records, shape, note: r.isError ? body.replace(/\s+/g, ' ').slice(0, 160) : undefined, print: createHash('sha1').update(body).digest('hex') };
 }
 
 /**
@@ -115,6 +120,7 @@ export async function checkExamples(outDir, { maxCalls = 80, log = () => {} } = 
     if (!ep) { delete stored.examples; continue; } // hidden in overrides.json
     const examples = buildExamples(ep);
     stored.examples = examples;
+    delete stored.answer;
     counts.built += examples.length;
     const name = ep.name;
     const callable = tools.size && !WRITES(ep) && !ep.page && !untested(ep);
@@ -136,7 +142,11 @@ export async function checkExamples(outDir, { maxCalls = 80, log = () => {} } = 
       if (g.checked === 'failed' && g.status === 404 && guessedId(ep)) { g.checked = 'no-id'; g.note = 'the example ID does not exist on this site (no real ID was found during the scan)'; }
       Object.assign(ex, { checked: g.checked, status: g.status, records: g.records, ...(g.note ? { note: g.note } : {}), checkedAt: new Date().toISOString().slice(0, 10) });
       counts[g.checked]++;
-      if (!ex.changes) basePrint = g.print;
+      if (!ex.changes) {
+        basePrint = g.print;
+        // What the answer looks like, for the tool description (instead of a raw response sample).
+        if (g.checked === 'ok' && g.shape) stored.answer = { ...g.shape, checkedAt: ex.checkedAt };
+      }
       else if (basePrint && g.print && g.checked === 'ok') { ex.changesAnswer = g.print !== basePrint; if (ex.changesAnswer) counts.changed++; }
     }
   }

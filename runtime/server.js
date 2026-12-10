@@ -27,6 +27,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { fetchNewToken, jwtExp } from './auth.js';
 import { loadCatalog, isPlain, bodyWrapper, bodyFields, MUTATING, WRITES, ACTION_LABEL, exampleLines } from './catalog.js';
+import { explainAnswer, codeKey } from './explain.js';
 import { decodeAnswer, tableHeaders } from './decode.js';
 
 // Keep the MCP connection safe: stdout carries the protocol, so anything a library prints goes to
@@ -308,7 +309,7 @@ async function send({ method, url, query, body, bodyType, contentType, headers =
   return { status: res.status, statusText: res.statusText, contentType: ct, url: target, text, buf, isText, loggedOut: looksLoggedOut(res, text, expectJson) };
 }
 
-function toResult(r, decoded) {
+function toResult(r, decoded, ctx = null) {
   let head = `HTTP ${r.status} ${r.statusText}  (${r.contentType || 'no content-type'})`;
   const isError = r.status >= 400 || r.loggedOut;
   if (r.loggedOut) {
@@ -328,6 +329,13 @@ function toResult(r, decoded) {
     parsed = true;
   } else
   if (/json/i.test(r.contentType) || /^\s*[{[]/.test(r.text)) { try { out = JSON.stringify(JSON.parse(r.text), null, 1); parsed = true; } catch { /* keep raw */ } }
+  // Self-explaining answers (explain.js): what the answer holds, paging, codes named; too-long lists cut between records.
+  if (parsed && ctx && EXPLAIN) {
+    try {
+      const e = explainAnswer(decoded !== undefined ? decoded : JSON.parse(r.text), { args: ctx.request, labels: labelsFor(ctx.ep), maxChars: MAX_CHARS });
+      if (e.lines.length) { head += '\n' + e.lines.join('\n'); out = JSON.stringify(e.data, null, 1); }
+    } catch (e) { log(`could not explain the answer of ${ctx.ep.name}: ${e.message}`); }
+  }
   if (!parsed && /html/i.test(r.contentType)) out = out.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
   if (out.length > MAX_CHARS) out = out.slice(0, MAX_CHARS) + `\n… truncated (${out.length} chars). Use paging or filters to get less.`;
   return { isError, content: [{ type: 'text', text: `${head}\n${out}` }] };
@@ -438,8 +446,27 @@ async function loadCurrent(ep, body, fields = {}) {
 
 async function callEndpoint(ep, args) {
   const r = await invoke(ep, args);
-  if (args.raw || !DECODE) return toResult(r);
-  return toResult(r, await decodeFor(ep, r));
+  if (args.raw) return toResult(r);
+  // The request as sent (the page's own values, then the caller's), so paging hints name the real fields.
+  const request = { ...readBase(ep), ...Object.fromEntries((ep.queryParams || []).filter(q => q.example != null).map(q => [q.name, q.example])), ...(isPlain(args.query) ? args.query : {}), ...(isPlain(args.body) ? args.body : {}), ...(args.fields || {}) };
+  return toResult(r, DECODE ? await decodeFor(ep, r) : undefined, { ep, request });
+}
+
+// Code meanings from the site's dropdowns: shared ones (catalog.valueLabels) and the endpoint's own form fields.
+const EXPLAIN = env.SITE_EXPLAIN !== 'false';
+const SHARED_LABELS = catalog.valueLabels || {};
+const labelCache = new Map();
+function labelsFor(ep) {
+  if (!labelCache.has(ep.name)) {
+    const own = {};
+    for (const [f, i] of Object.entries(ep.fieldInfo || {})) {
+      if (!i.options?.length) continue;
+      const k = codeKey(f);
+      if (k) own[k] = Object.fromEntries(i.options.filter(o => o.label).map(o => [String(o.value), o.label]));
+    }
+    labelCache.set(ep.name, { ...SHARED_LABELS, ...own });
+  }
+  return labelCache.get(ep.name);
 }
 
 // ---------------- Decoding answers into plain data ----------------
@@ -532,6 +559,14 @@ function describe(ep, { long = false } = {}) {
     const b = JSON.stringify(ep.bodyExample);
     lines.push(`Body (${ep.bodyType || 'json'}) example: ${b.length > (long ? 6000 : 1200) ? b.slice(0, long ? 6000 : 1200) + '…' : b}`);
   }
+  // The answer's shape, seen when the project was generated (src/examples.js): clearer than a raw sample.
+  if (ep.answer?.fields?.length) {
+    const a = ep.answer;
+    lines.push(a.list != null
+      ? `Answer: a list of records${a.list ? ` in "${a.list}"` : ''}, each with: ${a.fields.join(', ')} (${a.records} when called on ${a.checkedAt}).`
+      : `Answer: one record with: ${a.fields.join(', ')}.`);
+  }
+  if (ep.answer?.fields?.length && !long) { /* shape shown above */ } else
   if (long && ep.responseExample != null) {
     const r = typeof ep.responseExample === 'string' ? ep.responseExample : JSON.stringify(ep.responseExample);
     lines.push(`Response example: ${r.slice(0, 4000)}`);

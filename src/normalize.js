@@ -4,6 +4,7 @@
 
 import { decodeAnswer } from '../runtime/decode.js';
 import { extractForms } from './forms.js';
+import { codeKey } from '../runtime/explain.js';
 const NOISE = /(socket\.io|sockjs|\/cable\b|hot-update|__webpack|\/sentry|\/collect\b|\/track(ing)?\b|\/beacon|\/analytics|\/telemetry|\/metrics\b|\/heartbeat|\/ping\b|\/health\b|\/livereload|\/_blazor\b|\/_framework\/|\/signalr\b|\/hubs?\/|\/negotiate$|\/__browserlink|\/browserLinkSignalR|\/_vs\/)/i;
 // Never expose these as tools: logging out would break the session; login carries passwords.
 const AUTH_PATHS = /(\/log_?out|\/sign_?out|\/logoff|\/login\b|\/sign_?in\b|\/signin\b|\/sessions?\b|\/oauth\/|\/auth\/(login|token)|\/saml|\/sso\b)/i;
@@ -509,7 +510,17 @@ export function applyForms(endpoints, pages, origin) {
       dropdowns++;
     }
   }
-  return { forms: forms.length, linked: linked.size, added, dropdowns };
+  // Code meanings for answers (explain.js): a dropdown's value -> label, kept only when every dropdown
+  // with that name on the site agrees, so "Status 8" is never named from the wrong list.
+  const byKey = new Map();
+  for (const x of selects) { const k = codeKey(x.name); if (k && k.length > 2) byKey.set(k, [...(byKey.get(k) || []), x]); }
+  const valueLabels = {};
+  for (const [k, list] of byKey) {
+    if (!list.every(c => sameOptions(c, list[0]))) continue;
+    const map = Object.fromEntries(list[0].options.filter(o => o.label && o.label !== o.value).map(o => [String(o.value), o.label]));
+    if (Object.keys(map).length >= 2) valueLabels[k] = map;
+  }
+  return { forms: forms.length, linked: linked.size, added, dropdowns, valueLabels };
 }
 
 /** Merge recorded endpoints into OpenAPI ones (OpenAPI wins for schema, traffic adds examples). */

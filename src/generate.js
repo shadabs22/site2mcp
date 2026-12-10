@@ -116,13 +116,14 @@ export function inlineCookies(storageState, baseUrl, provider) {
 }
 
 export async function writeOutput(o) {
-  const { outDir, name, baseUrl, endpoints, auth, defaultHeaders, storageState, login, openapiUrl, credentials, install, log, token } = o;
+  const { outDir, name, baseUrl, endpoints, auth, defaultHeaders, storageState, login, openapiUrl, valueLabels, credentials, install, log, token } = o;
   await mkdir(join(outDir, '.auth'), { recursive: true });
   await copyFile(join(ROOT, 'runtime', 'server.js'), join(outDir, 'server.js'));
   await copyFile(join(ROOT, 'runtime', 'auth.js'), join(outDir, 'auth.js'));
   await copyFile(join(ROOT, 'src', 'login.js'), join(outDir, 'login.js'));
   await copyFile(join(ROOT, 'runtime', 'catalog.js'), join(outDir, 'catalog.js'));
   await copyFile(join(ROOT, 'runtime', 'decode.js'), join(outDir, 'decode.js'));
+  await copyFile(join(ROOT, 'runtime', 'explain.js'), join(outDir, 'explain.js'));
   await copyFile(join(ROOT, 'runtime', 'api.js'), join(outDir, 'api.js'));
   // Tools to try and test the project on its own: terminal tester, endpoint test, parameter test.
   for (const f of ['try.mjs', 'test-endpoints.mjs', 'test-params.mjs', 'check-connect.mjs']) await copyFile(join(ROOT, 'test', f), join(outDir, f));
@@ -134,7 +135,9 @@ export async function writeOutput(o) {
     name, baseUrl, generatedAt: new Date().toISOString(), generator: 'site2mcp',
     openapi: openapiUrl || null,
     auth: { mode: auth.mode, header: auth.header, scheme: auth.scheme, csrfHeader: auth.csrfHeader },
-    login, tokenProvider: token?.provider || null, defaultHeaders, endpoints,
+    login, tokenProvider: token?.provider || null, defaultHeaders,
+    ...(valueLabels && Object.keys(valueLabels).length ? { valueLabels } : {}),
+    endpoints,
   };
   await writeFile(join(outDir, 'endpoints.json'), JSON.stringify(catalog, null, 2));
   // overrides.json holds your own tool names and descriptions: create it once, never overwrite it.

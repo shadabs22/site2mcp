@@ -148,3 +148,40 @@ export function exampleArgs(ep, now = new Date()) {
   for (const q of ep.queryParams || []) if (q.example != null && q.example !== '<redacted>' && !(q.name in out)) out[q.name] = q.example;
   return out;
 }
+
+/** "→ 35 records", "→ no data", "→ HTTP 500": what a checked example returned. */
+export function exampleOutcome(ex) {
+  const n = ex.records;
+  switch (ex.checked) {
+    case 'ok': return `→ ${n == null ? 'data' : `${n} record${n === 1 ? '' : 's'}`}${ex.changesAnswer === true ? ', a different answer' : ex.changesAnswer === false ? ', same answer' : ''}`;
+    case 'empty': return '→ no data';
+    case 'denied': return '→ no permission for this account';
+    case 'no-id': return '→ the example ID does not exist on this site';
+    case 'failed': return `→ failed${ex.status ? ` (HTTP ${ex.status})` : ''}`;
+    default: return ex.reason ? `(not called: ${ex.reason})` : '(not called)';
+  }
+}
+
+/**
+ * The checked examples of an endpoint as readable lines (see src/examples.js), for tool descriptions,
+ * Swagger and ENDPOINTS.md. Reads: what each example call returned when the project was generated.
+ * Writes: the example values and the fields still needed (never called).
+ */
+export function exampleLines(ep, { args = true } = {}) {
+  const list = ep.examples || [];
+  if (!list.length) return [];
+  const json = v => JSON.stringify(v).slice(0, 300);
+  if (list[0].needs) {
+    const ex = list[0];
+    return [`Example values (not called: it changes data): ${json(ex.args)}${ex.needs?.length ? `. You supply: ${ex.needs.slice(0, 20).join(', ')}${ex.needs.length > 20 ? ', …' : ''}` : ''}`];
+  }
+  const called = list.filter(ex => ex.checked && ex.checked !== 'not-called');
+  if (!called.length) return [];
+  return called.map(ex => {
+    const fromPage = !ex.changes && /^As the site's page/.test(ex.title || '') && !(ep.required || []).length;
+    const what = ex.changes ? ex.title
+      : fromPage ? `No arguments (sends what the site's page sends${args && Object.keys(ex.args || {}).length ? `: ${json(ex.args)}` : ''})`
+      : `${ex.title}${args && Object.keys(ex.args || {}).length ? ` ${json(ex.args)}` : args ? ' (no arguments)' : ''}`;
+    return `${what} ${exampleOutcome(ex)}`;
+  });
+}

@@ -7,7 +7,7 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMutating, isWrite } from './normalize.js';
 import { readme } from './readme.js';
-import { loadCatalog, actionKind, httpMethodFor } from '../runtime/catalog.js';
+import { loadCatalog, actionKind, httpMethodFor, exampleLines, exampleOutcome } from '../runtime/catalog.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SECRET_HEADER = /(auth|token|csrf|xsrf|key|session|cookie|signature|trace|request-id|datadog|sentry|^b3|traceparent|baggage)/i;
@@ -67,6 +67,19 @@ export function endpointsMarkdown(name, baseUrl, endpoints) {
     lines.push(`### \`${e.name}\` (${actionKind(e)}): ${e.method} \`${e.path}\`${e.operation ? ` (${e.operation})` : ''}`, '');
     if (e.summary) lines.push(e.summary, '');
     if (e.bodyExample != null) lines.push(`Body (${e.bodyType}):`, '', '```json', JSON.stringify(e.bodyExample, null, 2).slice(0, 3000), '```', '');
+  }
+  const withExamples = endpoints.filter(e => exampleLines(e, { args: false }).length && !e.examples[0].needs);
+  if (withExamples.length) {
+    const when = withExamples.flatMap(e => e.examples).find(x => x.checkedAt)?.checkedAt;
+    lines.push('## Checked examples', '',
+      `Read calls made when the project was generated${when ? ` (${when})` : ''}, through the MCP server itself. The first line of each is the request the site's own page sends (call the tool with no arguments); the others change one field to another value the site uses. Writes are never called.`, '');
+    for (const e of withExamples) {
+      lines.push(`### \`${e.name}\``, '');
+      for (const x of e.examples.filter(x => x.checked && x.checked !== 'not-called')) {
+        lines.push(`- ${esc(x.title)}${x.changes ? `: \`${esc(JSON.stringify({ [x.changes]: x.args[x.changes] }))}\`` : ''} ${exampleOutcome(x)}`);
+      }
+      lines.push('');
+    }
   }
   const withForms = endpoints.filter(e => e.fieldInfo && Object.keys(e.fieldInfo).length);
   if (withForms.length) {

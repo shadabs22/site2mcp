@@ -17,6 +17,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { exampleArgs, bodyFields, WRITES } from '../runtime/catalog.js';
 import { callArgs, endpointArgs } from './smoke.js';
+import { endpointsMarkdown } from './generate.js';
 
 const SECRET = /(pass(word)?|pwd|secret|token|api_?key|otp|pin|cvv|card_?number)/i;
 const PLUMBING = /^(x-requested-with|__requestverificationtoken)$/i;
@@ -141,6 +142,9 @@ export async function checkExamples(outDir, { maxCalls = 80, log = () => {} } = 
   }
   await client.close().catch(() => {});
   writeFileSync(file, JSON.stringify(catalog, null, 2));
+  // ENDPOINTS.md was written before the checks: write it again with their results.
+  const served2 = loadCatalog(outDir, () => {}).catalog;
+  writeFileSync(join(outDir, 'ENDPOINTS.md'), endpointsMarkdown(served2.name, served2.baseUrl, served2.endpoints));
   log(`Examples: ${counts.built} built; ${counts.called} read calls checked: ${counts.ok} with data, ${counts.empty} empty, ${counts.failed} failed, ${counts.denied} no permission` + (counts['no-id'] ? `, ${counts['no-id']} with a guessed ID that does not exist` : '') +
     (counts.changed ? `; ${counts.changed} variants changed the answer` : '') + (counts.skipped ? `; ${counts.skipped} reads not called (never seen running, or over the call limit)` : '') + '; writes are never called');
   return counts;

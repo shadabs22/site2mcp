@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { loadCatalog, bodyFields, WRITES, MUTATING, isPlain, groupOf, exampleValue, httpMethodFor, ACTION_LABEL } from './catalog.js';
+import { loadCatalog, bodyFields, WRITES, MUTATING, isPlain, groupOf, exampleValue, httpMethodFor, ACTION_LABEL, exampleLines, exampleOutcome } from './catalog.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -105,6 +105,22 @@ function endpointOperation(ep) {
       if (useEx) example[k] = ex;
     }
   }
+  // Checked example calls (src/examples.js): the variants become named examples in "Try it out".
+  const variants = (ep.examples || []).filter(x => x.changes && x.checked && x.checked !== 'not-called');
+  const first = (ep.examples || [])[0];
+  for (const v of variants) {
+    const p = parameters.find(x => x.name === v.changes && x.in === 'query');
+    if (!p) continue;
+    const base = p.schema?.example;
+    // The first choice (selected by default) is always what the site's page does, so picking nothing changes nothing.
+    p.examples ??= { page: { summary: base !== undefined ? `As the site's page sends it${first?.checked && first.checked !== 'not-called' ? ' ' + exampleOutcome(first) : ''}` : 'Leave empty (the site\'s page does not send it)', value: base ?? '' } };
+    p.examples[`v${Object.keys(p.examples).length}`] = { summary: `${v.title} ${exampleOutcome(v)}`, value: v.args[v.changes] };
+  }
+  const bodyExamples = !inQuery && variants.length ? {
+    page: { summary: `As the site's page sends it${first?.checked && first.checked !== 'not-called' ? ' ' + exampleOutcome(first) : ''}`, value: example },
+    ...Object.fromEntries(variants.map((v, i) => [`v${i + 1}`, { summary: `${v.title} ${exampleOutcome(v)}`, value: { ...example, [v.changes]: v.args[v.changes] } }])),
+  } : null;
+  const checked = exampleLines(ep);
   if (write) parameters.push({ name: 'confirm', in: 'query', required: true, description: 'Must be true: this changes data on the site', schema: { type: 'boolean', example: false } });
   const desc = [
     own?.description || ep.description || ep.summary || '',
@@ -114,6 +130,7 @@ function endpointOperation(ep) {
     ep.pages?.length ? `**Used on page:** ${ep.pages.join(', ')}` : '',
     ep.source === 'bundle' && !ep.count ? '⚠️ _Found in the site\'s JavaScript; never seen in real traffic. What it does is unknown (even a get… action can send mail or messages), and the example values are guesses._' : '',
     own ? `**MCP tool:** \`${ep.name}\`` : `**MCP:** reached through \`call_endpoint\` with name \`${ep.name}\``,
+    checked.length ? `\n**Examples** (called on ${ep.examples.find(x => x.checkedAt)?.checkedAt || 'generation'}${variants.length ? '; pick one in the Example list below' : ''}):\n${checked.map(l => `- ${l.replace(/[*_`]/g, m => '\\' + m)}`).join('\n')}` : '',
     write ? '\n⚠️ **Changes data on the site.** Set `confirm` to true to run it.' : '',
   ].filter(Boolean).join('\n');
   return {
@@ -122,7 +139,7 @@ function endpointOperation(ep) {
     summary: (ep.description || ep.summary || `${ep.method} ${ep.path}`).split(/[.\n]/)[0].slice(0, 120),
     description: desc,
     parameters,
-    ...(!inQuery && Object.keys(props).length ? { requestBody: { required: false, content: { 'application/json': { schema: { type: 'object', properties: props, ...(required.length ? { required: required.filter(r => r in props) } : {}) }, example } } } } : {}),
+    ...(!inQuery && Object.keys(props).length ? { requestBody: { required: false, content: { 'application/json': { schema: { type: 'object', properties: props, ...(required.length ? { required: required.filter(r => r in props) } : {}) }, ...(bodyExamples ? { examples: bodyExamples } : { example }) } } } } : {}),
     responses: {
       200: {
         description: 'Result from the site',

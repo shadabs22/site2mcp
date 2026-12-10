@@ -26,7 +26,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { fetchNewToken, jwtExp } from './auth.js';
-import { loadCatalog, isPlain, bodyWrapper, bodyFields, MUTATING, WRITES, ACTION_LABEL } from './catalog.js';
+import { loadCatalog, isPlain, bodyWrapper, bodyFields, MUTATING, WRITES, ACTION_LABEL, exampleLines } from './catalog.js';
 import { decodeAnswer, tableHeaders } from './decode.js';
 
 // Keep the MCP connection safe: stdout carries the protocol, so anything a library prints goes to
@@ -540,6 +540,12 @@ function describe(ep, { long = false } = {}) {
     lines.push(`Response sample: ${r.length > 400 ? r.slice(0, 400) + '…' : r}`);
   }
   if (ep.fixedBody) lines.push(`The action fields ${JSON.stringify(ep.fixedBody)} are added automatically; pass only the other fields in "body".`);
+  // Example calls checked against the site when the project was generated (src/examples.js).
+  const examples = exampleLines(ep);
+  if (examples.length) {
+    const when = ep.examples.find(x => x.checkedAt)?.checkedAt;
+    lines.push(`Examples${when ? ` (called on ${when})` : ''}:\n` + examples.slice(0, long ? 10 : 3).map(l => `- ${l}`).join('\n'));
+  }
   if (ep.action !== 'read') lines.push(`${ACTION_LABEL[ep.action]}: confirm with the user first.`);
   return lines.join('\n');
 }

@@ -124,6 +124,7 @@ export async function writeOutput(o) {
   await copyFile(join(ROOT, 'runtime', 'catalog.js'), join(outDir, 'catalog.js'));
   await copyFile(join(ROOT, 'runtime', 'decode.js'), join(outDir, 'decode.js'));
   await copyFile(join(ROOT, 'runtime', 'explain.js'), join(outDir, 'explain.js'));
+  await copyFile(join(ROOT, 'runtime', 'forms.js'), join(outDir, 'forms.js'));
   await copyFile(join(ROOT, 'runtime', 'api.js'), join(outDir, 'api.js'));
   // Tools to try and test the project on its own: terminal tester, endpoint test, parameter test.
   for (const f of ['try.mjs', 'test-endpoints.mjs', 'test-params.mjs', 'check-connect.mjs']) await copyFile(join(ROOT, 'test', f), join(outDir, f));

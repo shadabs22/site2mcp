@@ -28,6 +28,7 @@ import { z } from 'zod';
 import { fetchNewToken, jwtExp } from './auth.js';
 import { loadCatalog, isPlain, bodyWrapper, bodyFields, MUTATING, WRITES, ACTION_LABEL, exampleLines } from './catalog.js';
 import { explainAnswer, codeKey } from './explain.js';
+import { formValues } from './forms.js';
 import { decodeAnswer, tableHeaders } from './decode.js';
 
 // Keep the MCP connection safe: stdout carries the protocol, so anything a library prints goes to
@@ -249,9 +250,13 @@ const LOGIN_URL = /(login|sign_?in|signin|auth|sso|saml|oauth)/i;
 function looksLoggedOut(res, text, expectJson) {
   if (res.status === 401) return true;
   if (res.status >= 300 && res.status < 400 && LOGIN_URL.test(res.headers.get('location') || '')) return true;
+  if (res.redirected && LOGIN_URL.test(new URL(res.url).pathname)) return true;
   const ct = res.headers.get('content-type') || '';
-  return expectJson && /html/i.test(ct) && /type=["']?password/i.test(text);
+  // A login page has a password box and no way to log out. Many logged-in pages have password boxes too
+  // (a change-password pop-up in the layout, mail server settings), but they also have a log-out link.
+  return expectJson && /html/i.test(ct) && /type=["']?password/i.test(text) && !LOGOUT.test(text);
 }
+const LOGOUT = /(log_?out|log_?off|sign_?out|signout|logoff|abmelden|d[ée]connexion|cerrar sesi[oó]n)/i;
 
 function mapOrigin(origin) {
   return origin === CATALOG_ORIGIN ? BASE_ORIGIN : origin;
@@ -335,6 +340,18 @@ function toResult(r, decoded, ctx = null) {
       const e = explainAnswer(decoded !== undefined ? decoded : JSON.parse(r.text), { args: ctx.request, labels: labelsFor(ctx.ep), maxChars: MAX_CHARS });
       if (e.lines.length) { head += '\n' + e.lines.join('\n'); out = JSON.stringify(e.data, null, 1); }
     } catch (e) { log(`could not explain the answer of ${ctx.ep.name}: ${e.message}`); }
+  }
+  // A whole HTML page (a settings page, an edit form): the values its forms show now, instead of the page text.
+  if (!parsed && ctx && EXPLAIN && /html/i.test(r.contentType)) {
+    try {
+      const forms = formValues(r.text);
+      if (forms.length) {
+        const title = (r.text.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '').replace(/\s+/g, ' ').trim();
+        head += `\nThe answer is a whole page${title ? ` ("${title}")` : ''}. These are the values its forms show now, by label (field name in brackets). Pass raw=true for the page itself.`;
+        out = JSON.stringify(forms, null, 1);
+        parsed = true;
+      }
+    } catch (e) { log(`could not read the forms in the answer of ${ctx.ep.name}: ${e.message}`); }
   }
   if (!parsed && /html/i.test(r.contentType)) out = out.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
   if (out.length > MAX_CHARS) out = out.slice(0, MAX_CHARS) + `\n… truncated (${out.length} chars). Use paging or filters to get less.`;

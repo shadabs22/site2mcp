@@ -401,6 +401,8 @@ function shapeBody(ep, body, fields = {}, current = null) {
 }
 
 function zodForExample(v) {
+  // The site's own page sends null for some fields ("IsStock": null): an agent must be able to send it too.
+  if (v === null) return z.union([z.string(), z.number(), z.boolean()]).nullable();
   if (typeof v === 'number') return z.union([z.number(), z.string()]);
   if (typeof v === 'boolean') return z.union([z.boolean(), z.string()]);
   if (Array.isArray(v)) return z.array(z.any());

@@ -56,12 +56,12 @@ function split(ep, args) {
   return { path, query, body };
 }
 const safeKey = n => n.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 64) || 'param';
-function callArgs(ep, args) {
+export function callArgs(ep, args) {
   if (!(ep.pathParams || []).length && !(ep.queryParams || []).length) return args; // RPC-style tool: flat fields
   const { path, query, body } = split(ep, args);
   return { ...Object.fromEntries(Object.entries(path).map(([k, v]) => [safeKey(k), v])), ...(Object.keys(query).length ? { query } : {}), ...(Object.keys(body).length ? { body } : {}) };
 }
-function endpointArgs(ep, args) {
+export function endpointArgs(ep, args) {
   const { path, query, body } = split(ep, args);
   return { name: ep.name, path_params: path, ...(Object.keys(query).length ? { query } : {}), ...(Object.keys(body).length ? { body } : {}) };
 }

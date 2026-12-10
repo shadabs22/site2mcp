@@ -12,6 +12,7 @@ import { crawl } from '../src/crawl.js';
 import { discoverOpenApi, openapiToEndpoints } from '../src/openapi.js';
 import { probeIds } from '../src/probe.js';
 import { smokeTest } from '../src/smoke.js';
+import { checkExamples } from '../src/examples.js';
 import { pickDemos, askExample, quickStart } from '../src/readme.js';
 import { loadCatalog } from '../runtime/catalog.js';
 import { recordsToEndpoints, mergeEndpoints, uniqueNames, isWrite, addBundleEndpoints, fillPathExamples, addAjaxEndpoints, applyForms } from '../src/normalize.js';
@@ -60,6 +61,7 @@ Output
                            again when the session expires
   --no-install             Don't run npm install in the generated folder
   --no-bundle              Don't read the site's JavaScript for extra actions and parameters
+  --no-examples            Don't call read endpoints at the end to check their example calls
   --no-probe               Don't call list endpoints (GET only) to find real example IDs
   --debug                  Write every recorded request to <out>/requests.log
 `;
@@ -73,7 +75,7 @@ const { values: a } = parseArgs({
     record: { type: 'boolean' }, har: { type: 'string', multiple: true }, openapi: { type: 'string', multiple: true },
     'no-openapi': { type: 'boolean' }, 'include-host': { type: 'string', multiple: true },
     headed: { type: 'boolean' }, insecure: { type: 'boolean' },
-    name: { type: 'string' }, out: { type: 'string' }, 'save-credentials': { type: 'boolean' }, 'no-install': { type: 'boolean' }, 'no-bundle': { type: 'boolean' }, 'no-probe': { type: 'boolean' },
+    name: { type: 'string' }, out: { type: 'string' }, 'save-credentials': { type: 'boolean' }, 'no-install': { type: 'boolean' }, 'no-bundle': { type: 'boolean' }, 'no-probe': { type: 'boolean' }, 'no-examples': { type: 'boolean' },
     debug: { type: 'boolean' },
     help: { type: 'boolean', short: 'h' },
   },
@@ -247,6 +249,11 @@ async function main() {
   if (existsSync(join(outDir, 'node_modules', '@modelcontextprotocol'))) {
     log('Checking the new MCP server…');
     check = await smokeTest(outDir, demos[0]);
+    // Example calls for every endpoint; the reads are called once to see what they return.
+    if (check.ok !== false && !a['no-examples']) {
+      log('Checking example calls (reads only)…');
+      try { await checkExamples(outDir, { log }); } catch (e) { log(`Examples: not checked (${e.message})`); }
+    }
   }
   const checkText = !check ? 'skipped (run npm install in the folder first)'
     : check.error ? `✗ ${check.error}`

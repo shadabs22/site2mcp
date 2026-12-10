@@ -3,7 +3,7 @@
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { join } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { exampleArgs } from '../runtime/catalog.js';
 
 const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(`${what} took longer than ${ms / 1000} s`)), ms))]);
@@ -13,11 +13,20 @@ export async function smokeTest(outDir, demo) {
   const started = Date.now();
   // Like an agent or the MCP Inspector: a minimal environment, no settings passed in.
   const client = new Client({ name: 'site2mcp-check', version: '1.0.0' });
-  const transport = new StdioClientTransport({ command: process.execPath, args: [join(outDir, 'server.js')], env: getDefaultEnvironment(), stderr: 'ignore' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [join(resolve(outDir), 'server.js').split('\\').join('/')], cwd: dirname(resolve(outDir)), env: getDefaultEnvironment(), stderr: 'ignore' });
   try {
     await withTimeout(client.connect(transport), 20000, 'Starting the server');
     const startMs = Date.now() - started;
     const { tools } = await withTimeout(client.listTools(), 10000, 'Listing tools');
+    // Names every MCP client accepts (Claude, Cursor, VS Code, Inspector): one bad name can make a client drop the server.
+    const seen = new Set(), invalid = [];
+    for (const t of tools) {
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(t.name)) invalid.push(`tool name "${t.name}"`);
+      if (seen.has(t.name)) invalid.push(`tool "${t.name}" twice`);
+      seen.add(t.name);
+      for (const k of Object.keys(t.inputSchema?.properties || {})) if (!/^[a-zA-Z0-9_.-]{1,64}$/.test(k)) invalid.push(`${t.name}: field "${k}"`);
+    }
+    if (invalid.length) return { ok: false, error: `${invalid.length} tool name(s) MCP clients reject: ${invalid.slice(0, 3).join(', ')}` };
     let call = null;
     if (demo) {
       const names = new Set(tools.map(t => t.name));

@@ -88,3 +88,141 @@ export function extractRpcCalls(sources, dispatchKeys) {
   }
   return [...found.values()];
 }
+
+// ---------------------------------------------------------------------------------------------
+// AJAX calls written in the site's own scripts (server-rendered sites: ASP.NET MVC, Rails, PHP…):
+//   $.ajax({ url: '/User/FetchSearchUsers', type: 'POST', data: { PageIndex: 0, txtSearch: s } })
+//   $.post('/Order/Save', { id: 1 })      $.get('/Order/Get', { id: 1 })      $.getJSON('/x/y')
+//   fetch('/api/items', { method: 'POST', body: JSON.stringify({ a: 1 }) })
+//   axios.post('/api/items', { a: 1 })   axios.get('/api/items', { params: { q: 1 } })
+// Inline page scripts arrive as "/*site2mcp-page:/path*/" + code, so each call knows its page.
+
+/** The balanced {...} or (...) starting at src[i], skipping strings and comments. */
+function balanced(src, i, max = 20000) {
+  const open = src[i], close = open === '{' ? '}' : open === '(' ? ')' : ']';
+  let depth = 0;
+  for (let j = i; j < Math.min(src.length, i + max); j++) {
+    const ch = src[j];
+    if (ch === '"' || ch === "'" || ch === '`') { // skip a string
+      for (j++; j < src.length && src[j] !== ch; j++) if (src[j] === '\\') j++;
+      continue;
+    }
+    if (ch === '/' && src[j + 1] === '/') { const e = src.indexOf('\n', j); j = e < 0 ? src.length : e; continue; }
+    if (ch === '/' && src[j + 1] === '*') { const e = src.indexOf('*/', j + 2); j = e < 0 ? src.length : e + 1; continue; }
+    if (ch === open) depth++;
+    else if (ch === close && --depth === 0) return src.slice(i, j + 1);
+  }
+  return '';
+}
+
+/** First string literal at the start of `expr`: '/User/Fetch?x=' + id  ->  /User/Fetch */
+function leadingUrl(expr) {
+  const m = expr.trim().match(/^(["'`])([^"'`]*?)\1/) || expr.trim().match(/^(["'`])([^"'`$]*?)(?:\$\{|\?)/);
+  if (!m) return null;
+  const url = m[2].split('?')[0].split('#')[0];
+  return /^(\/(?!\/)|https?:\/\/)[^\s<>]*$/.test(url) && url.length > 1 ? url : null;
+}
+
+/** Value of `key:` inside an object literal (top level), as source text. */
+function prop(literal, key) {
+  const re = new RegExp(`(?:^|[,{\\s])["']?${key}["']?\\s*:\\s*`, 'g');
+  let m, depth = 0;
+  while ((m = re.exec(literal))) {
+    // only top level: count braces before the match
+    depth = 0;
+    for (let i = 0; i < m.index; i++) { const c = literal[i]; if (c === '{' || c === '[' || c === '(') depth++; else if (c === '}' || c === ']' || c === ')') depth--; }
+    if (depth !== 1) continue;
+    let start = m.index + m[0].length;
+    const ch = literal[start];
+    if (ch === '{' || ch === '(' || ch === '[') return balanced(literal, start);
+    const end = literal.slice(start).search(/,\s*["']?[A-Za-z_$][\w$]*["']?\s*:|\}\s*$/);
+    return literal.slice(start, end < 0 ? undefined : start + end).trim();
+  }
+  return null;
+}
+
+/** Keys of the data sent: an object literal, JSON.stringify({...}), or a variable assigned one. */
+function dataKeys(src, expr, pos) {
+  if (!expr) return [];
+  let e = expr.trim();
+  const js = e.match(/^JSON\.stringify\(\s*/);
+  if (js) e = e.slice(js[0].length);
+  if (e.startsWith('{')) return objectKeys(balanced(e, 0) || e);
+  const v = e.match(/^[A-Za-z_$][\w$]*/)?.[0];
+  if (!v) return [];
+  const before = src.slice(Math.max(0, pos - 6000), pos);
+  const re = new RegExp(`(?:^|[^\\w$.])${v.replace(/\$/g, '\\$')}\\s*=\\s*\\{`, 'g');
+  let m, last = -1;
+  while ((m = re.exec(before))) last = m.index + m[0].length - 1;
+  const keys = last < 0 ? [] : objectKeys(balanced(before, last));
+  // obj.Field = value; / formData.append('Field', …) after the declaration
+  for (const a of before.slice(Math.max(0, last)).matchAll(new RegExp(`${v.replace(/\$/g, '\\$')}(?:\\.([A-Za-z_$][\\w$]*)\\s*=(?!=)|\\.append\\(\\s*["']([^"']+)["'])`, 'g'))) keys.push(a[1] || a[2]);
+  return [...new Set(keys)];
+}
+
+/**
+ * @param {string[]} sources  script texts (external files and inline page scripts)
+ * @returns {Array<{url: string, method: string, keys: string[], bodyType: 'form'|'json'|null, page: string|null}>}
+ */
+export function extractAjaxCalls(sources) {
+  const found = new Map();
+  const add = (url, method, keys, bodyType, page) => {
+    if (!url) return;
+    method = (method || 'GET').toUpperCase();
+    const k = `${method} ${url}`;
+    const prev = found.get(k);
+    if (prev) { prev.keys = [...new Set([...prev.keys, ...keys])]; prev.bodyType ??= bodyType; prev.page ??= page; return; }
+    found.set(k, { url, method, keys: [...new Set(keys)], bodyType, page });
+  };
+  for (const src0 of sources) {
+    if (!src0) continue;
+    const src = src0.length > MAX_SCAN ? src0.slice(0, MAX_SCAN) : src0;
+    const page = src.match(/^\/\*site2mcp-page:([^*]+)\*\//)?.[1] || null;
+    // $.ajax({...}) / jQuery.ajax({...}) / $.ajax(url, {...})
+    for (const m of src.matchAll(/(?:\$|jQuery)\.ajax\(\s*/g)) {
+      const at = m.index + m[0].length;
+      let opts, url;
+      if (src[at] === '{') { opts = balanced(src, at); url = leadingUrl(prop(opts, 'url') || ''); }
+      else { url = leadingUrl(src.slice(at, at + 300)); const brace = src.indexOf('{', at); opts = brace > 0 && brace - at < 300 ? balanced(src, brace) : ''; }
+      if (!url || !opts) continue;
+      const method = (prop(opts, 'type') || prop(opts, 'method') || '').replace(/["'`]/g, '') || 'GET';
+      const data = prop(opts, 'data');
+      const json = /JSON\.stringify/.test(data || '') || /application\/json/i.test(prop(opts, 'contentType') || '');
+      add(url, /^(get|post|put|patch|delete)$/i.test(method) ? method : 'GET', dataKeys(src, data, m.index), data ? (json ? 'json' : 'form') : null, page);
+    }
+    // $.post / $.get / $.getJSON (url, data)
+    for (const m of src.matchAll(/(?:\$|jQuery)\.(post|get|getJSON)\(\s*/g)) {
+      const at = m.index + m[0].length;
+      const url = leadingUrl(src.slice(at, at + 300));
+      if (!url) continue;
+      const rest = src.slice(at, at + 400);
+      const comma = rest.search(/["'`]\s*(\+[^,]*)?,\s*/);
+      const dataExpr = comma >= 0 ? rest.slice(rest.indexOf(',', comma) + 1).trim() : '';
+      const keys = /^(\{|JSON\.stringify|[A-Za-z_$])/.test(dataExpr) && !/^function\b|^\(/.test(dataExpr) ? dataKeys(src, dataExpr.startsWith('{') ? balanced(dataExpr, 0) : dataExpr, m.index) : [];
+      add(url, m[1] === 'post' ? 'POST' : 'GET', keys, m[1] === 'post' ? 'form' : null, page);
+    }
+    // fetch(url, { method, body })
+    for (const m of src.matchAll(/\bfetch\(\s*/g)) {
+      const at = m.index + m[0].length;
+      const url = leadingUrl(src.slice(at, at + 300));
+      if (!url) continue;
+      const brace = src.indexOf('{', at);
+      const close = src.indexOf(')', at);
+      const opts = brace > 0 && (close < 0 || brace < close) && brace - at < 300 ? balanced(src, brace) : '';
+      const method = (prop(opts, 'method') || '').replace(/["'`]/g, '') || 'GET';
+      const body = prop(opts, 'body');
+      add(url, /^(get|post|put|patch|delete)$/i.test(method) ? method : 'GET', dataKeys(src, body, m.index), body ? (/JSON\.stringify/.test(body) ? 'json' : 'form') : null, page);
+    }
+    // axios.get/post/put/patch/delete(url, data)
+    for (const m of src.matchAll(/\baxios\.(get|post|put|patch|delete)\(\s*/g)) {
+      const at = m.index + m[0].length;
+      const url = leadingUrl(src.slice(at, at + 300));
+      if (!url) continue;
+      const brace = src.indexOf('{', at);
+      const lit = brace > 0 && brace - at < 300 ? balanced(src, brace) : '';
+      const keys = m[1] === 'get' || m[1] === 'delete' ? objectKeys(prop(lit, 'params') || '') : objectKeys(lit);
+      add(url, m[1], keys, m[1] === 'get' || m[1] === 'delete' ? null : 'json', page);
+    }
+  }
+  return [...found.values()];
+}

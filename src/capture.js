@@ -52,11 +52,22 @@ export class Recorder {
     let scriptBytes = 0;
     context.on('response', res => {
       const req = res.request();
-      if (req.resourceType() !== 'script' || scriptBytes > 60e6) return;
+      const type = req.resourceType();
+      if ((type !== 'script' && type !== 'document') || scriptBytes > 60e6) return;
       let host;
       try { host = new URL(req.url()).hostname; } catch { return; }
-      if (!this.hostAllowed(host) || this.scripts.has(req.url())) return;
-      const p = res.text().then(t => { this.scripts.set(req.url(), t); scriptBytes += t.length; }).catch(() => {});
+      const key = type === 'document' ? `page:${req.url()}` : req.url();
+      if (!this.hostAllowed(host) || this.scripts.has(key)) return;
+      // Pages: only their inline <script> blocks (server-rendered sites keep their AJAX calls there),
+      // marked with the page they came from.
+      const p = res.text().then(t => {
+        if (type === 'document') {
+          const inline = [...t.matchAll(/<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script>/gi)].map(m => m[1]).join('\n;\n');
+          if (!inline.trim()) return;
+          t = `/*site2mcp-page:${new URL(req.url()).pathname}*/\n${inline}`;
+        }
+        this.scripts.set(key, t); scriptBytes += t.length;
+      }).catch(() => {});
       this.pending.add(p);
       p.finally(() => this.pending.delete(p));
     });

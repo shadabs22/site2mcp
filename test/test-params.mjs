@@ -38,7 +38,7 @@ try {
   catalog.endpoints = catalog.endpoints.filter(e => !e.hidden);
 } catch { /* no overrides */ }
 
-const isRead = ep => ep.readOnly === true || ['GET', 'HEAD'].includes(ep.method);
+const isRead = ep => ep.readOnly === true || (ep.readOnly !== false && ['GET', 'HEAD'].includes(ep.method));
 const isPlain = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const wrapperOf = ep => { const b = ep.bodyExample; if (!isPlain(b)) return null; const k = Object.keys(b); return k.length === 1 && isPlain(b[k[0]]) ? k[0] : null; };
 const fieldsOf = ep => {

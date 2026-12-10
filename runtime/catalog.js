@@ -7,7 +7,7 @@ import { join } from 'node:path';
 export const isPlain = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 export const MUTATING = m => !['GET', 'HEAD', 'OPTIONS'].includes(m);
 /** Does this endpoint change data? RPC actions named get…/list… don't, even over POST. */
-export const WRITES = ep => (ep.readOnly === true ? false : MUTATING(ep.method));
+export const WRITES = ep => (ep.readOnly === true ? false : ep.readOnly === false ? true : MUTATING(ep.method));
 
 // ---- What an endpoint does: read, create, update, delete, or another action ----
 // Many sites send everything as POST to one URL and name the action in the body
@@ -75,7 +75,32 @@ export function loadCatalog(dir, log = m => console.error(m)) {
   }
   catalog.endpoints = catalog.endpoints.filter(e => !e.hidden);
   for (const ep of catalog.endpoints) ep.action = actionKind(ep); // read / create / update / delete / action
+  safeToolNames(catalog.endpoints, log);
   return { catalog, overrides };
+}
+
+/** Tools the server always adds itself; endpoints must not use these names. */
+export const BUILTIN_TOOLS = ['current_date', 'list_endpoints', 'describe_endpoint', 'call_endpoint', 'generate_token', 'http_request'];
+
+/**
+ * Makes every tool name valid and unique, so no MCP client rejects the server and it never crashes
+ * at startup: only letters, digits, _ and -, at most 64 characters (Claude, Cursor, VS Code and the
+ * Inspector all require this), no clash with a built-in tool or another endpoint.
+ * A name typed by hand in overrides.json such as "List orders!" becomes "List_orders".
+ */
+export function safeToolNames(endpoints, log = () => {}) {
+  const used = new Set(BUILTIN_TOOLS);
+  for (const ep of endpoints) {
+    const original = String(ep.name ?? '');
+    let base = original.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/_+/g, '_').replace(/^[_-]+|[_-]+$/g, '').slice(0, 64) || 'endpoint';
+    let name = base;
+    for (let i = 2; used.has(name); i++) name = `${base.slice(0, 64 - String(i).length - 1)}_${i}`;
+    used.add(name);
+    if (name !== original) {
+      log(`tool "${original}" is renamed to "${name}"${BUILTIN_TOOLS.includes(base) ? ' (that name belongs to a built-in tool)' : ''}: MCP clients only accept unique names of letters, digits, _ and -, up to 64 characters. Change "name" in overrides.json to choose another.`);
+      ep.name = name;
+    }
+  }
 }
 
 /** The wrapper field of bodies like {"params": {...}}, or null. */

@@ -20,7 +20,7 @@ export async function probeIds(endpoints, { storageState, auth, defaultHeaders =
   };
 
   const lists = new Map(endpoints
-    .filter(e => e.method === 'GET' && !RISKY.test(e.path) && !RISKY.test(e.name))
+    .filter(e => e.method === 'GET' && e.readOnly !== false && !e.page && !RISKY.test(e.path) && !RISKY.test(e.name))
     .map(e => [e.origin + e.path, e]));
   const filled = e => !e.pathParams?.length || e.seenInTraffic || e.source === 'network' || e.examplesFromSite;
   const fetched = new Set();

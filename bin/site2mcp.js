@@ -12,10 +12,10 @@ import { crawl } from '../src/crawl.js';
 import { discoverOpenApi, openapiToEndpoints } from '../src/openapi.js';
 import { probeIds } from '../src/probe.js';
 import { smokeTest } from '../src/smoke.js';
-import { pickDemos, askExample } from '../src/readme.js';
+import { pickDemos, askExample, quickStart } from '../src/readme.js';
 import { loadCatalog } from '../runtime/catalog.js';
-import { recordsToEndpoints, mergeEndpoints, uniqueNames, isWrite, addBundleEndpoints, fillPathExamples } from '../src/normalize.js';
-import { extractRpcCalls } from '../src/bundle.js';
+import { recordsToEndpoints, mergeEndpoints, uniqueNames, isWrite, addBundleEndpoints, fillPathExamples, addAjaxEndpoints } from '../src/normalize.js';
+import { extractRpcCalls, extractAjaxCalls } from '../src/bundle.js';
 import { readdirSync, existsSync } from 'node:fs';
 import { detectAuth, detectDefaultHeaders, writeOutput } from '../src/generate.js';
 import { detectTokenProvider } from '../src/tokens.js';
@@ -198,6 +198,9 @@ async function main() {
   if (!a['no-bundle'] && recorder.scripts?.size) {
     const sources = [...recorder.scripts.values()];
     bundleInfo = addBundleEndpoints(networkEps, keys => extractRpcCalls(sources, keys));
+    // AJAX calls in the pages' own scripts ($.ajax, $.post, fetch, axios): common on server-rendered sites.
+    const ajax = addAjaxEndpoints(networkEps, extractAjaxCalls(sources), new URL(baseUrl).origin);
+    bundleInfo.added += ajax.added; bundleInfo.enriched += ajax.enriched;
     if (bundleInfo.added || bundleInfo.enriched) log(`JavaScript: ${bundleInfo.added} more actions, parameter lists for ${bundleInfo.enriched} known ones`);
   }
   const specEps = openapi ? openapiToEndpoints(openapi, baseUrl) : [];
@@ -260,6 +263,9 @@ ${line('', `found: ${sources}`)}
 ${line('Login', loginText)}
 ${line('Folder', outDir)}
 ${line('Check', checkText)}
+
+Quick start: copy and run (npm run api and npm run inspector keep running: use one terminal each)
+${quickStart(outDir).map(l => '     ' + l).join('\n')}
 
 1. Try it in your browser (Swagger)
      cd "${outDir}"

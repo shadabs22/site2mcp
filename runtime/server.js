@@ -15,6 +15,9 @@
 //   SITE_UNTESTED_WRITES     "true" also exposes write actions found only in the site's JavaScript (never tried)
 //   SITE_TOOL_MODE           each | compact | auto (default auto: one tool per endpoint up to 60 endpoints)
 //   SITE_MAX_RESPONSE_CHARS  Truncate responses longer than this (default 40000)
+//   SITE_TIMEOUT_MS          Give up on a site request after this long (default 60000), instead of waiting forever
+//   SITE_DECODE              "false" returns answers exactly as the site sends them (default: decoded into
+//                            plain data: JSON inside strings, base64, HTML rows and cards; see decode.js)
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -24,6 +27,13 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { fetchNewToken, jwtExp } from './auth.js';
 import { loadCatalog, isPlain, bodyWrapper, bodyFields, MUTATING, WRITES, ACTION_LABEL } from './catalog.js';
+import { decodeAnswer, tableHeaders } from './decode.js';
+
+// Keep the MCP connection safe: stdout carries the protocol, so anything a library prints goes to
+// stderr instead, and an unexpected error is logged instead of stopping the server mid-session.
+console.log = console.info = console.debug = (...a) => console.error(...a);
+process.on('uncaughtException', e => console.error('[site2mcp] unexpected error (server keeps running):', e?.stack || e));
+process.on('unhandledRejection', e => console.error('[site2mcp] unexpected error (server keeps running):', e?.stack || e));
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // Settings come from the environment the agent passes. Any SITE_* setting it doesn't pass is read from
@@ -57,6 +67,7 @@ const COOKIES_FILE = resolve(HERE, env.SITE_COOKIES_FILE || '.auth/storage-state
 const TOKEN_FILE = join(dirname(COOKIES_FILE), 'token.json');
 const READONLY = /^(1|true|yes)$/i.test(env.SITE_READONLY || '');
 const MAX_CHARS = Number(env.SITE_MAX_RESPONSE_CHARS) || 40000;
+const TIMEOUT_MS = Number(env.SITE_TIMEOUT_MS) || 60000;
 const SERVER_NAME = catalog.name || 'site-mcp';
 
 // Write actions found only in the site's JavaScript were never tried: hidden unless
@@ -70,9 +81,11 @@ const MODE = (() => {
 })();
 // hybrid: endpoints seen in real traffic (and ones you named in overrides.json) get their own tool;
 // the rest (e.g. found only in the site's JavaScript) are reached via list/describe/call_endpoint.
-const INDIVIDUAL = MODE === 'each' ? endpoints : MODE === 'compact' ? [] : [
+// Endpoints that answer with a whole HTML page (screens, not data) are only reachable via call_endpoint.
+const isPage = e => e.page && !e._overridden;
+const INDIVIDUAL = MODE === 'each' ? endpoints.filter(e => !isPage(e)) : MODE === 'compact' ? [] : [
   ...endpoints.filter(e => e._overridden),
-  ...endpoints.filter(e => !e._overridden && e.source !== 'bundle'),
+  ...endpoints.filter(e => !e._overridden && e.source !== 'bundle' && !isPage(e)),
 ].slice(0, 60);
 const VIA_CALL = endpoints.filter(e => !INDIVIDUAL.includes(e));
 
@@ -267,7 +280,12 @@ async function send({ method, url, query, body, bodyType, contentType, headers =
 
   let target = u.href, res, m = method;
   for (let hops = 0; hops < 5; hops++) {
-    res = await fetch(target, { method: m, headers: h, body: m === method ? payload : undefined, redirect: 'manual' });
+    try {
+      res = await fetch(target, { method: m, headers: h, body: m === method ? payload : undefined, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
+    } catch (e) {
+      if (e.name === 'TimeoutError' || e.name === 'AbortError') throw new Error(`The site did not answer within ${TIMEOUT_MS / 1000} s (${m} ${new URL(target).pathname}). Try again, use filters or paging to ask for less, or raise SITE_TIMEOUT_MS.`);
+      throw e;
+    }
     storeSetCookies(target, res);
     const loc = res.headers.get('location');
     if (res.status < 300 || res.status >= 400 || !loc || LOGIN_URL.test(loc)) break;
@@ -278,7 +296,7 @@ async function send({ method, url, query, body, bodyType, contentType, headers =
 
   const ct = res.headers.get('content-type') || '';
   const isText = !ct || /json|text|xml|javascript|html|csv/i.test(ct);
-  const buf = Buffer.from(await res.arrayBuffer());
+  const buf = Buffer.from(await res.arrayBuffer()); // the body is covered by the same time limit
   const text = isText ? buf.toString('utf8') : '';
 
   // Logged out: first try the token endpoint (fast, no browser), then a full browser login.
@@ -290,8 +308,8 @@ async function send({ method, url, query, body, bodyType, contentType, headers =
   return { status: res.status, statusText: res.statusText, contentType: ct, url: target, text, buf, isText, loggedOut: looksLoggedOut(res, text, expectJson) };
 }
 
-function toResult(r) {
-  const head = `HTTP ${r.status} ${r.statusText}  (${r.contentType || 'no content-type'})`;
+function toResult(r, decoded) {
+  let head = `HTTP ${r.status} ${r.statusText}  (${r.contentType || 'no content-type'})`;
   const isError = r.status >= 400 || r.loggedOut;
   if (r.loggedOut) {
     return { isError: true, content: [{ type: 'text', text: `${head}\nNot logged in or the session expired. Set SITE_TOKEN, or SITE_USERNAME and SITE_PASSWORD, or run site2mcp again to refresh .auth/storage-state.json.` }] };
@@ -304,6 +322,11 @@ function toResult(r) {
   }
   let out = r.text;
   let parsed = false;
+  if (decoded !== undefined) {
+    head += '\nDecoded for reading (text, base64 and HTML inside the answer turned into data). Pass raw=true for the answer exactly as the site sent it.';
+    out = JSON.stringify(decoded, null, 1);
+    parsed = true;
+  } else
   if (/json/i.test(r.contentType) || /^\s*[{[]/.test(r.text)) { try { out = JSON.stringify(JSON.parse(r.text), null, 1); parsed = true; } catch { /* keep raw */ } }
   if (!parsed && /html/i.test(r.contentType)) out = out.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
   if (out.length > MAX_CHARS) out = out.slice(0, MAX_CHARS) + `\n… truncated (${out.length} chars). Use paging or filters to get less.`;
@@ -316,10 +339,28 @@ const safeKey = n => n.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 64) || 'param';
 // Many APIs wrap the real fields, e.g. {"params": {"fdate": …, "tdate": …}}. Agents get those
 // fields as plain arguments (fdate, tdate…), and the server puts them in the wrapper itself.
 
-const RESERVED = new Set(['query', 'body', 'name', 'path_params']);
+const RESERVED = new Set(['query', 'body', 'name', 'path_params', 'raw']);
 const fieldKey = (ep, f) => { const k = safeKey(f); return RESERVED.has(k) || (ep.pathParams || []).some(p => safeKey(p.name) === k) ? `body_${k}` : k; };
 
 /** Build the final body: defaults < body from the agent < field arguments; add a forgotten wrapper. */
+// Form fields that only tell the server "this is an AJAX call": sent as recorded, never asked for.
+const PLUMBING_FIELD = /^(x-requested-with|__requestverificationtoken)$/i;
+
+/** "Values seen: 1 (Received), 2 (Unassigned)": the values the site's pages sent for a field. */
+function seenText(ep, f) {
+  const list = ep.valuesSeen?.[f];
+  if (!list?.length) return '';
+  return ` Values the site's pages send: ${list.slice(0, 12).map(x => `${JSON.stringify(x.value)}${x.pages?.length ? ` (${x.pages.join(', ')})` : ''}`).join('; ')}.`;
+}
+
+/** For reads: the request the site's own page made, so a call with no arguments returns what the page shows. */
+function readBase(ep) {
+  if (WRITES(ep) || !isPlain(ep.bodyExample)) return {};
+  const w = bodyWrapper(ep);
+  const ex = w ? ep.bodyExample[w] : ep.bodyExample;
+  return Object.fromEntries(Object.entries(ex || {}).filter(([k, v]) => v !== '<redacted>' && !(ep.fixedBody && k in ep.fixedBody)));
+}
+
 function shapeBody(ep, body, fields = {}, current = null) {
   if (!MUTATING(ep.method)) return body;
   if (body == null && !Object.keys(fields).length && !ep.defaults && ep.bodyExample == null) return body;
@@ -329,8 +370,10 @@ function shapeBody(ep, body, fields = {}, current = null) {
   let b = { ...(body || {}) };
   if (w && !(w in b) && Object.keys(b).some(k => !(ep.fixedBody && k in ep.fixedBody))) b = { [w]: b }; // agent left out the wrapper
   if (w && typeof b[w] === 'string') { try { b[w] = JSON.parse(b[w]); } catch { return b; } }
-  // defaults < current record (prefillFrom) < body from the agent < field arguments
-  const inner = { ...(ep.defaults || {}), ...(current || {}), ...(w ? b[w] || {} : b), ...fields };
+  // page's own request (reads only) < defaults < current record (prefillFrom) < body from the agent < field arguments
+  const inner = { ...readBase(ep), ...(ep.defaults || {}), ...(current || {}), ...(w ? b[w] || {} : b), ...fields };
+  // AJAX markers the site expects are always sent (they are not tool arguments).
+  if (isPlain(ep.bodyExample)) for (const [k, v] of Object.entries(w ? ep.bodyExample[w] || {} : ep.bodyExample)) if (PLUMBING_FIELD.test(k) && !(k in inner) && v !== '<redacted>') inner[k] = v;
   const missing = (ep.required || []).filter(f => inner[f] === undefined || inner[f] === null || inner[f] === '');
   if (missing.length) throw new Error(`Missing required argument(s): ${missing.join(', ')}.`);
   return w ? { ...b, [w]: inner } : inner;
@@ -371,7 +414,48 @@ async function loadCurrent(ep, body, fields = {}) {
 }
 
 async function callEndpoint(ep, args) {
-  return toResult(await invoke(ep, args));
+  const r = await invoke(ep, args);
+  if (args.raw || !DECODE) return toResult(r);
+  return toResult(r, await decodeFor(ep, r));
+}
+
+// ---------------- Decoding answers into plain data ----------------
+// Many web apps answer with JSON inside a string, base64, or ready-made HTML rows. decode.js turns
+// that into records; table rows get the column names of the page that shows them (fetched once).
+const DECODE = env.SITE_DECODE !== 'false';
+const pageHeaders = new Map();
+const namedBy = new Map(); // endpoint -> the page whose table headers fitted its rows
+function headersFor(page) {
+  if (!pageHeaders.has(page)) {
+    pageHeaders.set(page, send({ method: 'GET', url: new URL(page, BASE + '/').href, expectJson: false })
+      .then(r => (r.isText && r.status < 400 ? tableHeaders(r.text) : []))
+      .catch(() => []));
+  }
+  return pageHeaders.get(page);
+}
+/** The decoded answer, or undefined when there is nothing to decode. */
+async function decodeFor(ep, r) {
+  if (!r.isText || r.loggedOut || r.status >= 400) return undefined;
+  let parsed;
+  try { parsed = JSON.parse(r.text); } catch { return undefined; }
+  try {
+    let d = decodeAnswer(parsed);
+    if (!d.changed) return undefined;
+    // Rows: name the columns after the table headers of a page that shows them (tried in turn, then remembered).
+    if (d.hadRows && ep.pages?.length) {
+      const pages = namedBy.has(ep.name) ? [namedBy.get(ep.name)] : ep.pages.slice(0, 5);
+      for (const page of pages) {
+        const headers = await headersFor(page);
+        if (!headers?.length) continue;
+        const named = decodeAnswer(parsed, { headers });
+        if (named.named) { d = named; namedBy.set(ep.name, page); break; }
+      }
+    }
+    return d.value;
+  } catch (e) {
+    log(`could not decode the answer of ${ep.name}: ${e.message}`);
+    return undefined;
+  }
 }
 
 /** Send one endpoint call and return the raw response (status, text…). */
@@ -386,9 +470,12 @@ async function invoke(ep, { pathParams = {}, query, body, fields }) {
     if (v === undefined || v === null || v === '') throw new Error(`Missing path parameter "${n}"`);
     return encodeURIComponent(String(v));
   });
+  // Sites that mark AJAX calls in the form usually also check the header (ASP.NET IsAjaxRequest, Rails xhr?).
+  const ajax = isPlain(ep.bodyExample) && Object.keys(ep.bodyExample).some(k => /^x-requested-with$/i.test(k));
   return send({
     method: ep.method, url: mapOrigin(ep.origin) + path, query, body,
     bodyType: ep.bodyType, contentType: ep.requestContentType,
+    headers: ajax ? { 'X-Requested-With': 'XMLHttpRequest' } : {},
     expectJson: !/html/i.test(ep.responseContentType || ''),
   });
 }
@@ -415,7 +502,8 @@ function describe(ep, { long = false } = {}) {
   }
   if (!long && MUTATING(ep.method) && Object.keys(bodyFields(ep)).length) {
     const w = bodyWrapper(ep);
-    lines.push(`Pass the fields as arguments (${Object.keys(bodyFields(ep)).slice(0, 15).join(', ')})${w ? `; they are sent inside "${w}" for you` : ''}.`);
+    lines.push(`Pass the fields as arguments (${Object.keys(bodyFields(ep)).filter(f => !PLUMBING_FIELD.test(f)).slice(0, 15).join(', ')})${w ? `; they are sent inside "${w}" for you` : ''}.`);
+    if (!WRITES(ep) && isPlain(ep.bodyExample)) lines.push('Fields you leave out keep the values the site\'s own page sends, so a call without arguments returns what that page shows.');
   } else if (ep.bodyExample != null) {
     const b = JSON.stringify(ep.bodyExample);
     lines.push(`Body (${ep.bodyType || 'json'}) example: ${b.length > (long ? 6000 : 1200) ? b.slice(0, long ? 6000 : 1200) + '…' : b}`);
@@ -481,7 +569,8 @@ server.registerTool('current_date', {
 }));
 
 {
-  for (const ep of INDIVIDUAL) {
+  // One endpoint that can't become a tool is skipped (and logged); it never stops the server.
+  for (const ep of INDIVIDUAL) try {
     const shape = {};
     const names = new Map();
     for (const p of ep.pathParams || []) {
@@ -496,20 +585,23 @@ server.registerTool('current_date', {
       const docs = ep.fields || {};
       for (const [f, example] of Object.entries(bodyFields(ep)).slice(0, 40)) {
         if (ep.fixedBody && f in ep.fixedBody) continue;
+        if (PLUMBING_FIELD.test(f)) continue; // sent automatically
         const k = fieldKey(ep, f);
         fieldNames.set(k, f);
         const required = (ep.required || []).includes(f);
         const def = ep.defaults && f in ep.defaults ? ` Default: ${JSON.stringify(ep.defaults[f])}.` : '';
         const ex = example === '' || example == null ? '' : ` e.g. ${JSON.stringify(example).slice(0, 100)}`;
+        const seen = seenText(ep, f);
         // Required fields are required in the schema too, so clients (MCP Inspector, agents) mark them.
         // A field with a default, or one filled from the current record (prefillFrom), stays optional.
         const mustGive = required && !(ep.defaults && f in ep.defaults) && (!ep.prefillFrom || f === ep.prefillFrom.idField);
         const base = zodForExample(example);
         shape[k] = (mustGive ? base : base.optional())
-          .describe(`${required ? 'REQUIRED. ' : ''}${docs[f] ? docs[f] + '.' : ''}${ex}${def}${w ? ` (sent as ${w}.${f})` : ''}`.trim());
+          .describe(`${required ? 'REQUIRED. ' : ''}${docs[f] ? docs[f] + '.' : ''}${ex}${def}${seen}${w ? ` (sent as ${w}.${f})` : ''}`.trim());
       }
     }
     if (ep.queryParams?.length || !MUTATING(ep.method)) shape.query = z.record(z.string(), z.any()).optional().describe('Query string parameters as an object');
+    shape.raw = z.boolean().optional().describe('true: the answer exactly as the site sends it (default: decoded into plain data)');
     if (MUTATING(ep.method)) {
       shape.body = z.any().optional().describe(fieldNames.size
         ? 'Raw request body. Normally not needed: use the arguments above.'
@@ -525,8 +617,10 @@ server.registerTool('current_date', {
       for (const [k, orig] of names) pathParams[orig] = args[k];
       const fields = {};
       for (const [k, orig] of fieldNames) if (args[k] !== undefined) fields[orig] = args[k];
-      return callEndpoint(ep, { pathParams, query: args.query, body: args.body, fields });
+      return callEndpoint(ep, { pathParams, query: args.query, body: args.body, fields, raw: args.raw });
     }));
+  } catch (e) {
+    log(`tool ${ep.name} skipped: ${e.message}`);
   }
 }
 if (VIA_CALL.length) {
@@ -567,12 +661,13 @@ if (VIA_CALL.length) {
       path_params: z.record(z.string(), z.union([z.string(), z.number()])).optional().describe('Values for {placeholders} in the path'),
       query: z.record(z.string(), z.any()).optional(),
       body: z.any().optional(),
+      raw: z.boolean().optional().describe('true: the answer exactly as the site sends it (default: decoded into plain data)'),
     },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
-  }, wrap(async ({ name, path_params, query, body }) => {
+  }, wrap(async ({ name, path_params, query, body, raw }) => {
     const ep = byName.get(name);
     if (!ep) throw new Error(`Unknown endpoint "${name}". Use list_endpoints.`);
-    return callEndpoint(ep, { pathParams: path_params || {}, query, body });
+    return callEndpoint(ep, { pathParams: path_params || {}, query, body, raw });
   }));
 }
 

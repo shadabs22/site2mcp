@@ -35,7 +35,7 @@ try {
   catalog.endpoints = catalog.endpoints.filter(e => !e.hidden);
 } catch { /* no overrides.json */ }
 const cfg = Object.values(JSON.parse(readFileSync(join(dir, 'mcp-config.json'), 'utf8')).mcpServers)[0];
-const isWrite = ep => (ep.readOnly === true ? false : !['GET', 'HEAD', 'OPTIONS'].includes(ep.method));
+const isWrite = ep => (ep.readOnly === true ? false : ep.readOnly === false ? true : !['GET', 'HEAD', 'OPTIONS'].includes(ep.method)); // same rule as the server (catalog.js WRITES)
 const safeKey = n => n.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 64) || 'param';
 
 const client = new Client({ name: 'endpoint-tester', version: '1.0.0' });
@@ -64,7 +64,8 @@ for (const ep of catalog.endpoints) {
 
   const started = Date.now();
   let r;
-  try { r = await client.callTool({ name: compact ? 'call_endpoint' : ep.name, arguments: toolArgs }); }
+  // A per-call limit, so one endpoint that never answers can't stop the whole run.
+  try { r = await client.callTool({ name: compact ? 'call_endpoint' : ep.name, arguments: toolArgs }, undefined, { timeout: 120000 }); }
   catch (e) { results.push({ name: ep.name, result: 'FAIL', status: '-', ms: Date.now() - started, note: e.message.slice(0, 120) }); continue; }
   const text = r.content.map(c => c.text || '').join('\n');
   const status = Number(text.match(/^HTTP (\d+)/)?.[1]) || '-';

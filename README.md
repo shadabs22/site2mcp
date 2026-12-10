@@ -62,6 +62,7 @@ Commands inside the project:
 | `npm test` | Calls every read endpoint, writes `TEST-REPORT.md` |
 | `npm run test:params` | Tries parameter combinations, writes `PARAMETERS.md` |
 | `npm run inspector` | Opens the official MCP Inspector |
+| `npm run check` | Checks the server connects and every tool is accepted by MCP clients |
 | `npm run try` | Try tools in the terminal |
 | `npm run share` | Copy without your login, to give to someone |
 

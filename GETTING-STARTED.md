@@ -218,6 +218,7 @@ All commands are run **inside the project folder** (`cd output/abcd-com`):
 | `npm test` | Calls every read endpoint and writes `TEST-REPORT.md` |
 | `npm run test:params` | Tries parameter combinations and writes `PARAMETERS.md` |
 | `npm run inspector` | Opens the official MCP Inspector |
+| `npm run check` | Checks that the server connects and that every tool is accepted by MCP clients |
 | `npm run try` | Try tools by typing in the terminal |
 | `npm run share` | Makes a copy without your login, to give to someone |
 
@@ -323,7 +324,8 @@ npm run inspector
 ```
 
 1. A browser page opens. If it doesn't, copy the link from the terminal, **including** the `?MCP_…TOKEN=…` part.
-2. The connection is already filled in: **STDIO**, command `node`, arguments `server.js`. **Don't add environment variables**: the server reads your login and password from `mcp-config.json` itself.
+2. The connection is already filled in: **STDIO**, command `node`, and as arguments the **full path** to the project's `server.js`. The terminal prints the exact values. **Don't add environment variables**: the server reads your login and password from `mcp-config.json` itself.
+   > The Inspector page **remembers** the command, arguments, working directory and environment variables of the last server you opened. If they belong to another project, it shows "Connection timed out". Make them match what the terminal printed, or open the link in a **private/incognito window**, which starts with no saved settings.
 3. Click **Connect** and wait until it says *Connected*. This is often quick, but **sometimes it takes 10–15 minutes** (see the note below).
 4. Click **Tools** at the top. The tools have readable titles, such as **List tasks (read)** or **Add task (create)**.
 5. Click a tool and fill in its fields. Required ones are marked. Then click **Run Tool**. Example: `list_tasks` with `from_date` = `2026-12-01` and `to_date` = `2026-12-09`.
@@ -416,6 +418,8 @@ Every server also has a **`current_date`** tool, so "today" and "this week" are 
 - **Own tools:** up to 60 endpoints get a tool of their own: the ones seen on the site's pages, plus the ones you named in `overrides.json`.
 - **The rest, through three tools:** `list_endpoints` (search; filter by `action`: read, create, update, delete), `describe_endpoint` (fields and examples) and `call_endpoint`.
 - **Not shown:** actions found only in the site's JavaScript that would change data. Show them all with `"SITE_UNTESTED_WRITES": "true"` (see [Settings](#settings)), or one by naming it in `overrides.json`.
+- **Answers as plain data:** many sites answer with JSON inside a string, base64, or ready-made HTML table rows and cards. The server turns that into records, with the column names of the site's own page (e.g. `"Order Number": "0812202602", "Customer Name": "Client Co."`) and the IDs hidden in the page markup (e.g. `"EditUser": 6326`). Any tool returns the answer exactly as the site sent it with `raw: true`.
+- **Reads work without arguments:** a read tool sends the same request the site's own page sends, so calling it with no arguments returns what that page shows. The agent only changes the filters it needs. Tool descriptions list the values each page uses, e.g. `lstArtApprovalStatus`: `"1"` = Received, `"3"` = Assigned.
 
 ### Give tools clear names (`overrides.json`)
 
@@ -481,6 +485,7 @@ Set these in the `env` block of `mcp-config.json` (or your agent's config):
 | `"SITE_UNTESTED_WRITES": "true"` | Also offer write actions found only in the site's JavaScript (never seen running) |
 | `"SITE_TOOL_MODE": "each"` / `"compact"` | One tool per endpoint, or only the three search/describe/call tools (default: a mix) |
 | `"SITE_MAX_RESPONSE_CHARS": "40000"` | Cut answers longer than this, so the agent isn't flooded |
+| `"SITE_DECODE": "false"` | Return answers exactly as the site sends them, instead of decoded into plain data |
 
 ---
 
@@ -536,12 +541,13 @@ The server logs in by itself on the first call. While the placeholders are still
 | "Check" line shows ✗ | Run `npm install` in the project folder, then `npm test -- --verbose` to see the server's messages |
 | `401` / "Not logged in" | The login expired. Check `SITE_USERNAME` and `SITE_PASSWORD` in `mcp-config.json`, or run step 2 again with `--save-credentials` |
 | "SITE_PASSWORD is still a placeholder" | Put your real password into `mcp-config.json` (see [Where to put your password](#where-to-put-your-password)) |
+| An agent or the Inspector can't connect | Run `npm run check` in the project folder. If it shows ✓, the server is fine: the problem is in the agent's settings (path to `server.js`, forward slashes) or in the Inspector page (see the next rows). If it shows ✗, it tells you what's wrong |
 | Agent doesn't show the tools | Check that the path to `server.js` is right (forward slashes) and that `npm install` ran in the project folder. Restart the agent |
 | Agent picks the wrong tool, or can't find one | Give the tool a clear name and description in `overrides.json` (step 7) |
 | A tool returns HTTP 500 or empty data | Usually a missing or wrong value. Compare with the example in Swagger and in `PARAMETERS.md` |
 | "Missing required argument(s): …" | Fill in the fields it names |
 | MCP Inspector stays on "Connecting…" | Wait. Sometimes it takes **10–15 minutes** to connect. Don't click Connect again or restart: that starts the wait over. If it still isn't connected after about 15 minutes, follow the next row |
-| MCP Inspector: "Connection timed out after 30000 ms" | **1.** Stop it (Ctrl+C), close the old tab, run `npm run inspector` again and use the **new** link: an old tab can't reconnect. **2.** Command must be `node`, arguments `server.js`; if you type a full path, use forward slashes (the Inspector drops backslashes). **3.** Don't add environment variables or use `--config`. **4.** Still slow? Raise the request timeout in the Inspector's settings (⚙), e.g. to `60000` |
+| MCP Inspector: "Connection timed out after 30000 ms" | **1.** Stop it (Ctrl+C), close the old tab, run `npm run inspector` again and open the **new** link in a **private/incognito window**: an old tab can't reconnect, and the page may remember settings from another project. Check that Arguments shows this project's `server.js`. **2.** Command must be `node`, arguments `server.js`; if you type a full path, use forward slashes (the Inspector drops backslashes). **3.** Don't add environment variables or use `--config`. **4.** Still slow? Raise the request timeout in the Inspector's settings (⚙), e.g. to `60000` |
 | Swagger page: "Port 3333 is in use" | `$env:PORT=3334; npm run api` (PowerShell) or `PORT=3334 npm run api` (bash) |
 
 ---

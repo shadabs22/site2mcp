@@ -94,11 +94,13 @@ export async function writeOutput(o) {
   await copyFile(join(ROOT, 'runtime', 'auth.js'), join(outDir, 'auth.js'));
   await copyFile(join(ROOT, 'src', 'login.js'), join(outDir, 'login.js'));
   await copyFile(join(ROOT, 'runtime', 'catalog.js'), join(outDir, 'catalog.js'));
+  await copyFile(join(ROOT, 'runtime', 'decode.js'), join(outDir, 'decode.js'));
   await copyFile(join(ROOT, 'runtime', 'api.js'), join(outDir, 'api.js'));
   // Tools to try and test the project on its own: terminal tester, endpoint test, parameter test.
-  for (const f of ['try.mjs', 'test-endpoints.mjs', 'test-params.mjs']) await copyFile(join(ROOT, 'test', f), join(outDir, f));
+  for (const f of ['try.mjs', 'test-endpoints.mjs', 'test-params.mjs', 'check-connect.mjs']) await copyFile(join(ROOT, 'test', f), join(outDir, f));
   // npm run share: a copy without your login, to give to someone else.
   await copyFile(join(ROOT, 'runtime', 'share.mjs'), join(outDir, 'share.mjs'));
+  await copyFile(join(ROOT, 'runtime', 'inspector.mjs'), join(outDir, 'inspector.mjs'));
 
   const catalog = {
     name, baseUrl, generatedAt: new Date().toISOString(), generator: 'site2mcp',
@@ -128,7 +130,7 @@ export async function writeOutput(o) {
 
   const pkg = {
     name: `${name}-mcp`, version: '1.0.0', private: true, type: 'module', main: 'server.js',
-    scripts: { start: 'node server.js', api: 'node api.js', try: 'node try.mjs .', test: 'node test-endpoints.mjs .', 'test:params': 'node test-params.mjs .', share: 'node share.mjs', inspector: 'npx -y @modelcontextprotocol/inspector node server.js' },
+    scripts: { start: 'node server.js', api: 'node api.js', try: 'node try.mjs .', test: 'node test-endpoints.mjs .', 'test:params': 'node test-params.mjs .', share: 'node share.mjs', inspector: 'node inspector.mjs', check: 'node check-connect.mjs' },
     dependencies: { '@modelcontextprotocol/sdk': '^1.32.2', zod: '^4.6.7', 'swagger-ui-dist': '^5.17.0' },
     // Playwright lets the server log in by itself with SITE_USERNAME/SITE_PASSWORD (also for whoever gets a shared copy).
     optionalDependencies: { playwright: '^1.57.0' },

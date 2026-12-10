@@ -2,7 +2,8 @@
 //   GET /api/v3/work_packages/123  +  GET /api/v3/work_packages/456
 //   ->  GET /api/v3/work_packages/{work_package_id}
 
-const NOISE = /(socket\.io|sockjs|\/cable\b|hot-update|__webpack|\/sentry|\/collect\b|\/track(ing)?\b|\/beacon|\/analytics|\/telemetry|\/metrics\b|\/heartbeat|\/ping\b|\/health\b|\/livereload)/i;
+import { decodeAnswer } from '../runtime/decode.js';
+const NOISE = /(socket\.io|sockjs|\/cable\b|hot-update|__webpack|\/sentry|\/collect\b|\/track(ing)?\b|\/beacon|\/analytics|\/telemetry|\/metrics\b|\/heartbeat|\/ping\b|\/health\b|\/livereload|\/_blazor\b|\/_framework\/|\/signalr\b|\/hubs?\/|\/negotiate$|\/__browserlink|\/browserLinkSignalR|\/_vs\/)/i;
 // Never expose these as tools: logging out would break the session; login carries passwords.
 const AUTH_PATHS = /(\/log_?out|\/sign_?out|\/logoff|\/login\b|\/sign_?in\b|\/signin\b|\/sessions?\b|\/oauth\/|\/auth\/(login|token)|\/saml|\/sso\b)/i;
 const SENSITIVE_KEY = /(pass(word)?|passwd|secret|token|csrf|xsrf|authenticity|api[_-]?key|otp|credential|cookie|session)/i;
@@ -97,7 +98,8 @@ function parseBody(postData, contentType = '') {
 function parseResponse(body, ct) {
   if (!body) return null;
   if (/json/i.test(ct) || /^\s*[{[]/.test(body)) {
-    try { return shrink(redact(JSON.parse(body))); } catch { /* truncated JSON */ }
+    // Stored decoded (JSON inside strings, base64, HTML rows → records), like the server answers agents.
+    try { return shrink(redact(decodeAnswer(JSON.parse(body)).value)); } catch { /* truncated JSON */ }
   }
   return body.slice(0, 500);
 }
@@ -215,6 +217,12 @@ export function recordsToEndpoints(records, { keepAuthPaths = false } = {}) {
     }
     ep.count++;
     if (!ep.statuses.includes(r.status)) ep.statuses.push(r.status);
+    let pagePath = null;
+    try { pagePath = r.page ? new URL(r.page).pathname + new URL(r.page).search : null; } catch { /* ignore */ }
+    for (const [k, v] of u.searchParams) collectValues(ep, k, v, pagePath);
+    if (body.value && typeof body.value === 'object' && !Array.isArray(body.value)) {
+      for (const [k, v] of Object.entries(body.value)) if (!fixed || !(k in fixed)) collectValues(ep, k, v, pagePath);
+    }
     for (const [k, v] of u.searchParams) {
       if (!ep.queryParams.find(q => q.name === k)) {
         ep.queryParams.push({ name: k, example: SENSITIVE_KEY.test(k) ? '<redacted>' : v.slice(0, 300) });
@@ -254,10 +262,82 @@ export function recordsToEndpoints(records, { keepAuthPaths = false } = {}) {
   const shortCount = new Map();
   for (const ep of eps) if (ep.shortName) shortCount.set(ep.shortName, (shortCount.get(ep.shortName) || 0) + 1);
   for (const ep of eps) if (ep.shortName && shortCount.get(ep.shortName) === 1) ep.name = ep.shortName;
-  return eps.map(({ _score, shortName, ...ep }) => ep);
+  classifyActions(eps);
+  // A GET that answers with a whole HTML page is a screen, not data: reachable via call_endpoint only.
+  for (const ep of eps) if (ep.method === 'GET' && /html/i.test(ep.responseContentType || '')) ep.page = true;
+  for (const ep of eps) { const v = valuesSeen(ep); if (v) ep.valuesSeen = v; }
+  return eps.map(({ _score, shortName, _values, ...ep }) => ep);
 }
 
 const WRITE_TYPE = /(add|update|remove|delete|insert|save|set|create|edit|upload|approve|reject|apply|submit)/i;
+
+// A last path segment that names an action in PascalCase/camelCase, like ASP.NET MVC, Rails or
+// Spring controllers: /User/FetchSearchUsers, /OrderPlacement/InitialLoad, /api/getUserList.
+const ACTION_SEGMENT = /^[A-Za-z][a-z]+[A-Z][A-Za-z0-9]*$/;
+// A read verb as a whole word: GetX, Fetch_x, gettmAsset (get + table prefix); not "ReadyToPublish" or "Listen".
+const ACTION_READ = /^(?:[Gg]et|[Ff]etch|[Ss]earch|[Ll]ist|[Ll]oad|[Ff]ind|[Vv]iew|[Ss]how|[Rr]ead|[Qq]uery|[Ll]ookup|[Ff]ilter|[Ii]nitial(?=Load))(?=[A-Z0-9_]|tm[A-Z]|$)/;
+// Checks that only answer yes/no (GET /Domains/VerifySubDomainIsNotExist).
+const ACTION_CHECK = /^(?:[Ii]s|[Hh]as|[Cc]an|[Cc]heck|[Vv]erify|[Vv]alidate|[Cc]ount|[Ee]xists?)(?=[A-Z0-9_]|$)/;
+// Words that make even a GET (or a "get…" action) do something: never treat those as reads.
+const RISKY_ACTION = /^(switch|log_?out|sign_?out|impersonate|delete|remove|approve|reject|cancel|send|publish|unpublish|activate|deactivate|reset|clear|purge|archive|restore|lock|unlock|assign|unassign|submit|confirm)/i;
+const actionSegment = path => {
+  const last = path.split('/').filter(Boolean).at(-1) || '';
+  return ACTION_SEGMENT.test(last) ? last.replace(/Async$/, '') : null;
+};
+
+/**
+ * Endpoints of MVC-style sites, where each URL is one action: name the tool after the action
+ * ("fetch_search_users" instead of "post_user_fetch_search_users"), and decide read or write from the
+ * action's verb, because these sites send reads as POST too.
+ */
+function classifyActions(eps) {
+  for (const ep of eps) {
+    if (ep.fixedBody || ep.readOnly != null) continue;
+    const action = actionSegment(ep.path);
+    if (!action) continue;
+    if (RISKY_ACTION.test(action)) { ep.readOnly = false; continue; } // e.g. GET /User/SwitchUser
+    // Seen running while the crawler only opened pages: the read verb is enough (FetchX…ForReadyToSend).
+    // Found only in the JavaScript: the whole name must be free of side effects (GetSendGridPdfGenerator).
+    const jsOnly = ep.source === 'bundle';
+    const read = ACTION_READ.test(action) && !(jsOnly && SIDE_EFFECT.test(action));
+    if (read) { if (ep.method === 'POST') ep.readOnly = true; continue; }
+    // A GET that was never seen running and is named like a change (AddUsersToAddOn, UpgradePlan): a write.
+    if (jsOnly && ep.method === 'GET' && !ACTION_CHECK.test(action)) ep.readOnly = false;
+  }
+  // Short names when unique: the action ("fetch_search_users"), else controller + action.
+  const short = ep => { const a = actionSegment(ep.path); return a ? snake(a).slice(0, 60) : null; };
+  const count = new Map();
+  for (const ep of eps) { const n = short(ep); if (n) count.set(n, (count.get(n) || 0) + 1); }
+  for (const ep of eps) {
+    const n = short(ep);
+    if (!n || ep.fixedBody) continue;
+    if (count.get(n) === 1) ep.name = n;
+    else ep.name = snake(ep.path.split('/').filter(Boolean).slice(-2).join('_').replace(/Async$/, '')).slice(0, 60);
+  }
+}
+
+/**
+ * The values each request field had across the calls the crawl saw, and the pages that sent them.
+ * Filters such as status=1/2/3 usually differ per page ("Received", "Assigned"…): agents need that map.
+ */
+function collectValues(ep, field, value, page) {
+  if (value == null || typeof value === 'object' || SENSITIVE_KEY.test(field)) return;
+  const v = String(value);
+  if (v === '' || v.length > 40) return;
+  ep._values ??= new Map();
+  if (!ep._values.has(field)) ep._values.set(field, new Map());
+  const m = ep._values.get(field);
+  if (!m.has(v)) m.set(v, new Set());
+  if (page) m.get(v).add(page.split('/').filter(Boolean).at(-1) || page);
+}
+function valuesSeen(ep) {
+  const out = {};
+  for (const [field, m] of ep._values || []) {
+    if (m.size < 2 || m.size > 20) continue;
+    out[field] = [...m.entries()].map(([value, pages]) => (pages.size ? { value, pages: [...pages].slice(0, 4) } : { value }));
+  }
+  return Object.keys(out).length ? out : undefined;
+}
 
 /**
  * Add what the JavaScript bundles reveal to RPC endpoints:
@@ -304,6 +384,51 @@ export function addBundleEndpoints(endpoints, extractFn) {
     if (taken.has(e.name)) e.name = snake(Object.values(e.fixedBody).join('_')).slice(0, 60);
     taken.add(e.name);
   }
+  return { added, enriched };
+}
+
+/**
+ * Endpoints from AJAX calls in the site's own scripts ($.ajax, $.post, fetch, axios; see bundle.js).
+ * Known endpoints get their parameter names; new ones are added as found in the JavaScript (source
+ * "bundle"): reads by their action verb, everything else treated as a write, so the server hides
+ * them until you enable them, and the tests never call them on their own.
+ */
+export function addAjaxEndpoints(endpoints, calls, origin) {
+  let added = 0, enriched = 0;
+  const STATIC = /\.(js|css|png|jpe?g|gif|svg|ico|woff2?|ttf|map|html?|txt|pdf|zip)$/i;
+  const fresh = [];
+  for (const call of calls) {
+    let path = call.url;
+    if (/^https?:/i.test(path)) { try { const u = new URL(path); if (u.origin !== origin) continue; path = u.pathname; } catch { continue; } }
+    if (!path.startsWith('/') || STATIC.test(path) || NOISE.test(path) || AUTH_PATHS.test(path)) continue;
+    if (/\/(ControllerName|ActionName|YourController|Controller\/Action)\b/.test(path)) continue; // examples in comments
+    const { template, params } = templatePath(path);
+    const known = endpoints.find(e => e.method === call.method && e.path === template && !e.fixedBody);
+    if (known) {
+      const before = known.allParams?.length || 0;
+      known.allParams = [...new Set([...(known.allParams || []), ...call.keys])];
+      if (known.allParams.length > before) enriched++;
+      continue;
+    }
+    const ep = {
+      name: toolName(call.method, template), method: call.method, origin, path: template,
+      summary: `Found in the site's JavaScript${call.page ? ` (page ${call.page})` : ''}; not seen in traffic yet.`,
+      source: 'bundle', pathParams: params, queryParams: call.method === 'GET' ? call.keys.map(k => ({ name: k, example: null })) : [],
+      bodyType: call.method === 'GET' ? undefined : call.bodyType || 'form',
+      requestContentType: call.method === 'GET' ? undefined : call.bodyType === 'json' ? 'application/json' : 'application/x-www-form-urlencoded',
+      bodyExample: null, allParams: call.method === 'GET' ? undefined : call.keys,
+      pages: call.page ? [call.page] : undefined,
+      responseExample: null, responseContentType: '', statuses: [], count: 0,
+    };
+    // Reads only by a clear read verb and no parameter that suggests sending or generating something.
+    const action = actionSegment(template);
+    if (action && call.keys.some(k => SIDE_EFFECT_PARAM.test(k))) ep.readOnly = false;
+    endpoints.push(ep); fresh.push(ep);
+    added++;
+  }
+  if (fresh.length) classifyActions(endpoints);
+  // POSTs found only in the JavaScript and not recognised as reads are writes (never assumed safe).
+  for (const ep of fresh) if (ep.readOnly == null && ep.method !== 'GET') ep.readOnly = false;
   return { added, enriched };
 }
 
